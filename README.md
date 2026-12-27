@@ -135,7 +135,7 @@ This repository is the only place where pyCmpl is changed. The other copies are 
 |---|---|---|
 | `pyCmpl/` (this repository) | the sources | edited here |
 | pyLogisticsLab | dependency in `requirements.txt` (git tag), also used by its distributions (`dist/`) | new tag in `requirements.txt` |
-| CMPL distribution | copy in `pyCmpl/lib3/pyCmpl`, compiled into `cmplStarter` and `cmplServer` | `Cmpl2/dist/buildDist.py` takes a tag (`PYCMPL_DEFAULT`, `--pycmpl`) - never edit the copy by hand. `cmplStarter` and `cmplServer` need pyCmpl 3, so it stays at `v3.1.0` until they are removed |
+| CMPL distribution | copy in `pyCmpl/lib3/pyCmpl` | `Cmpl2/dist/buildDist.py` takes a tag or branch (`PYCMPL_DEFAULT`, `--pycmpl`) - never edit the copy by hand |
 
 The steps below assume this layout of the working copies:
 
@@ -188,9 +188,9 @@ Test the change in the projects that use pyCmpl, e.g. `tests/pyCmpl/find*.py` in
   (`pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@v3.0.1`) and commit it.
   With the editable install from step 1 nothing has to be reinstalled locally;
   other machines and the server run `pip install -r requirements.txt`.
-- **CMPL distribution and CMPL IDE** (in Cmpl2): set the new tag as `PYCMPL_DEFAULT` in `dist/buildDist.py`,
+- **CMPL distribution** (in Cmpl2): set the new tag as `PYCMPL_DEFAULT` in `dist/buildDist.py`,
   commit it and build the distribution again - the tag is cloned, copied to `pyCmpl/lib3/pyCmpl`
-  (with `PYCMPL_VERSION`) and compiled into `cmplStarter` and `cmplServer` (Nuitka):
+  (with `PYCMPL_VERSION`):
   ```bash
   python3 dist/buildDist.py                        # with PYCMPL_DEFAULT
   python3 dist/buildDist.py --pycmpl ../pyCmpl     # the working copy instead of a tag, e.g. before a release

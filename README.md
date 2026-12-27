@@ -94,16 +94,18 @@ There are three sources of data, they can be combined in one model:
 ## CMPL server
 
 ```python
-m.connect("https://cmpl.example.org")   # solve() uses the server
+m.connect()                             # solve() uses the default server, or
+m.connect("https://cmpl.example.org")   # solve() uses this server
 m.solve()
 m.disconnect()                          # solve() runs locally again
 ```
 
-cmpl communicates with the server (option `-url`), pyCmpl only passes the URL. `connect` raises a `CmplException`
-if the installed cmpl does not have this option.
+cmpl communicates with the server (options `-onServer` and `-url`), pyCmpl only passes the URL. `connect` raises a
+`CmplException` if the installed cmpl does not have the option.
 
 cmpl takes the API key from the environment variable `CMPL_API_KEY` or from `~/.cmpl/servers`, where
-`cmpl -url <server> -save-key` stores it once per server. It is not an argument of pyCmpl, so that it does not end up
+`cmpl -url <server> -save-key` stores it once per server. The first stored server is the default server,
+`cmpl -url <server> -default-server` changes it. The key is not an argument of pyCmpl, so that it does not end up
 in scripts.
 
 `cancel()` also ends the problem on the server. On Windows cmpl can't inform the server, it ends the problem itself
@@ -115,7 +117,7 @@ after some time.
 - Excel data are read and written by cmpl. xlwings and Microsoft Excel are not needed any more, Linux is supported.
   The model has to use `%xlsdata` instead of `%data` for these data.
 - `setDataFile` has an effect, it was ignored before.
-- `connect` passes the URL to cmpl. The former CmplServer and CmplGrid (XML-RPC) are not supported any more.
+- `connect` passes the URL to cmpl, without URL the default server is used. The former CmplServer and CmplGrid (XML-RPC) are not supported any more.
 - Removed from `Cmpl`: `send`, `knock`, `retrieve`, `dump`, `load`, `jobId`, `setRunMode`, `setRefreshTime`,
   `refreshTime`, `setMaxServerQueuingTime`, `maxServerQueuingTime`, `setMaxServerTries`, `maxServerTries`
   and the argument `cmplArgs` of the constructor.

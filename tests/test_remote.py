@@ -1,4 +1,4 @@
-""" connect(url): cmpl solves the model on a CMPL server (option -url) """
+""" connect: cmpl solves the model on a CMPL server (options -url and -onServer) """
 
 import os
 import sys
@@ -31,19 +31,20 @@ def popenCalls(monkeypatch):
     return calls
 
 
-def test_cmpl_without_url(modelFile, monkeypatch):
-    """ no silent local run, if cmpl does not know -url """
-    monkeypatch.setitem(cmplModule._urlSupport, cmplBinary(), False)
+@pytest.mark.parametrize("args, option", [((URL,), "-url"), ((), "-onServer")])
+def test_cmpl_without_server_options(modelFile, monkeypatch, args, option):
+    """ no silent local run, if cmpl does not know the option """
+    monkeypatch.setitem(cmplModule._helpTexts, cmplBinary(), "  -solver <name>   solver\n")
     m = lpModel(modelFile)
     with pytest.raises(CmplException) as e:
-        m.connect(URL)
-    assert "-url" in e.value.msg
+        m.connect(*args)
+    assert option in e.value.msg
     m.solve()
     assert m.solution.value == 30
 
 
 def test_url_is_passed_to_cmpl(modelFile, monkeypatch, popenCalls):
-    monkeypatch.setitem(cmplModule._urlSupport, cmplBinary(), True)
+    monkeypatch.setitem(cmplModule._helpTexts, cmplBinary(), "  -url <server-url>   server\n")
     m = lpModel(modelFile)
     m.connect(URL)
     try:
@@ -58,7 +59,7 @@ def test_url_is_passed_to_cmpl(modelFile, monkeypatch, popenCalls):
     assert m.solution.value == 30
 
 
-@pytest.mark.parametrize("url", ["", " ", None])
+@pytest.mark.parametrize("url", ["", " ", 1])
 def test_invalid_url(modelFile, url):
     with pytest.raises(CmplException):
         lpModel(modelFile).connect(url)
@@ -94,6 +95,40 @@ def test_server_solve(modelFile, serverUrl, popenCalls):
         assert m.solution.value == 30 and m.x[1].activity == 10 and m.cap.activity == 10
         assert ([(v.name, v.activity, v.marginal) for v in m.solution.variables] ==
                 [(v.name, v.activity, v.marginal) for v in local.solution.variables])
+
+
+def serverFile(home, monkeypatch, text):
+    """ own ~/.cmpl/servers for the test """
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    (home / ".cmpl").mkdir()
+    f = home / ".cmpl" / "servers"
+    f.write_text(text)
+    f.chmod(0o600)
+
+
+def test_default_server(modelFile, serverUrl, popenCalls, tmp_path, monkeypatch):
+    serverFile(tmp_path, monkeypatch, "default " + serverUrl + "\n")
+    m = lpModel(modelFile)
+    m.connect()
+    m.solve()
+    assert "-onServer" in popenCalls[-1] and "-url" not in popenCalls[-1]
+    assert m.solution.value == 30
+
+    m.connect(serverUrl)        # replaces the default server
+    m.solve()
+    assert "-url" in popenCalls[-1] and "-onServer" not in popenCalls[-1]
+
+
+def test_no_default_server(modelFile, serverUrl, tmp_path, monkeypatch):
+    """ an error, no local run """
+    serverFile(tmp_path, monkeypatch, "")
+    m = lpModel(modelFile)
+    m.connect()
+    with pytest.raises(CmplException) as e:
+        m.solve()
+    assert "server" in e.value.msg
+    assert m.solverStatus == SOLVER_FAILED
 
 
 def test_server_umlauts(modelFile, serverUrl):

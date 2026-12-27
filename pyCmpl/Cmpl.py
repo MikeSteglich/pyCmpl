@@ -124,22 +124,26 @@ def _indexValue(s):
             pass
     return s
 
-_urlSupport = {}
+_helpTexts = {}
 
-def supportsUrl(cmplBin):
-    """ whether the CMPL binary can solve a model on a CMPL server (option -url)
+def _cmplHasOption(cmplBin, option):
+    """ whether the help of the CMPL binary contains the option
 
-        Without it cmpl only warns about the unused option and solves the model locally.
+        cmpl only warns about an unknown option and solves the model locally
     """
-    if cmplBin not in _urlSupport:
+    if cmplBin not in _helpTexts:
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
         try:
             res = subprocess.run([cmplBin, "-help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, creationflags=flags, timeout=30)
         except (OSError, subprocess.SubprocessError) as e:
             raise CmplException("Can't run Cmpl binary " + cmplBin + ": " + str(e))
-        _urlSupport[cmplBin] = b"  -url <" in res.stdout
-    return _urlSupport[cmplBin]
+        _helpTexts[cmplBin] = res.stdout.decode("utf-8", errors="replace")
+    return any(line.split()[:1] == [option] for line in _helpTexts[cmplBin].splitlines())
+
+def supportsUrl(cmplBin):
+    """ whether the CMPL binary can solve a model on a CMPL server (option -url) """
+    return _cmplHasOption(cmplBin, "-url")
 
 
 class Cmpl(threading.Thread):
@@ -169,7 +173,7 @@ class Cmpl(threading.Thread):
 
         self.__dataFile = None
         self.__xlsDataFile = None
-        self.__cmplUrl = ""
+        self.__serverArgs = []
 
         self.__status = None
         self.__solutions = None
@@ -415,8 +419,7 @@ class Cmpl(threading.Thread):
             cmdList = [self.__cmplBinName, self.__cmplFile, "-solution", cmplSolFile]
             for option in self.__optionsList.values():
                 cmdList += option.split()
-            if self.__cmplUrl:
-                cmdList += ["-url", self.__cmplUrl]
+            cmdList += self.__serverArgs
             cmdList += ["-cmsg", cmplMsgFile]
 
             dataArgs, cmplData = self.__cmplDataArgs(tmpPrefix + ".cdat")
@@ -438,20 +441,25 @@ class Cmpl(threading.Thread):
         except CmplException as e:
             sys.stderr.write(e.msg + "\n")
 
-    def connect(self, cmplUrl):
-        """ solve() uses the CMPL server at this url
+    def connect(self, cmplUrl=None):
+        """ solve() uses the CMPL server at this url, without url the default server of cmpl
 
-            cmpl communicates with the server (option -url) and also finds the API key
+            cmpl communicates with the server (options -url and -onServer) and also finds the API key
         """
-        if type(cmplUrl) != str or not cmplUrl.strip():
+        if cmplUrl is None:
+            serverArgs = ["-onServer"]
+        elif type(cmplUrl) != str or not cmplUrl.strip():
             raise CmplException(str(cmplUrl) + " is not a valid url of a CMPL server")
-        if not supportsUrl(self.__cmplBinName):
-            raise CmplException("This CMPL can't solve models on a CMPL server (no option -url): " + self.__cmplBinName)
-        self.__cmplUrl = cmplUrl.strip()
+        else:
+            serverArgs = ["-url", cmplUrl.strip()]
+        if not _cmplHasOption(self.__cmplBinName, serverArgs[0]):
+            raise CmplException("This CMPL can't solve models on a CMPL server (no option " + serverArgs[0] + "): " +
+                                self.__cmplBinName)
+        self.__serverArgs = serverArgs
 
     def disconnect(self):
         """ solve() runs locally again """
-        self.__cmplUrl = ""
+        self.__serverArgs = []
 
     def cancel(self):
         """ stops a running solve() - cmpl and all processes it has started """

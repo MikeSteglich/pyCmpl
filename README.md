@@ -99,8 +99,15 @@ m.solve()
 m.disconnect()                          # solve() runs locally again
 ```
 
-cmpl communicates with the server (option `-url`) and also finds the API key, pyCmpl only passes the URL.
-The option is not yet available in CMPL 3.0.0. `connect` raises a `CmplException` in this case.
+cmpl communicates with the server (option `-url`), pyCmpl only passes the URL. `connect` raises a `CmplException`
+if the installed cmpl does not have this option.
+
+cmpl takes the API key from the environment variable `CMPL_API_KEY` or from `~/.cmpl/servers`, where
+`cmpl -url <server> -save-key` stores it once per server. It is not an argument of pyCmpl, so that it does not end up
+in scripts.
+
+`cancel()` also ends the problem on the server. On Windows cmpl can't inform the server, it ends the problem itself
+after some time.
 
 ## Changes in pyCmpl 4
 
@@ -157,6 +164,8 @@ The tests need a CMPL installation, those for Excel files also `openpyxl`:
 ```bash
 CMPLHOME=<CMPL installation> python -m pytest
 ```
+
+The tests with a CMPL server run if its address is given: `PYCMPL_TEST_URL=http://localhost:8765 CMPL_API_KEY=<key>`.
 
 Test the change in the projects that use pyCmpl, e.g. `tests/pyCmpl/find*.py` in pyLogisticsLab.
 

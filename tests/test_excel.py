@@ -4,7 +4,6 @@ import pytest
 
 from pyCmpl import Cmpl, CmplParameter
 
-openpyxl = pytest.importorskip("openpyxl")
 pytestmark = pytest.mark.usefixtures("cmplAvailable", "workDir")
 
 MODEL = """%xlsdata : I set, c[I]
@@ -30,7 +29,12 @@ XDAT = """@source
 
 
 def test_excel_file(modelFile, tmp_path):
+    solveWithExcel(modelFile, tmp_path)
+
+
+def solveWithExcel(modelFile, tmp_path, url=None):
     """ sets from Excel together with a parameter of the application """
+    openpyxl = pytest.importorskip("openpyxl")
     data = tmp_path / "data"
     data.mkdir()
     xlsx = data / "products.xlsx"
@@ -46,6 +50,8 @@ def test_excel_file(modelFile, tmp_path):
     b = CmplParameter("b")
     b.setValues(10)
     m.setParameters(b)
+    if url:
+        m.connect(url)
     m.solve()
     assert m.solution.value == 50 and m.x["p2"].activity == 10
 

@@ -257,6 +257,23 @@ constraints:
 """
 
 
+def slowModel(modelFile):
+    rnd = random.Random(1)
+    values = [[rnd.randrange(100) for _ in range(40)] for _ in range(5)]
+    I, J = CmplSet("I"), CmplSet("J")
+    I.setValues(1, 5)
+    J.setValues(1, 40)
+    a, d = CmplParameter("a", I, J), CmplParameter("d", I)
+    a.setValues(values)
+    d.setValues([sum(row) // 2 for row in values])
+
+    m = Cmpl(modelFile(SLOW_MODEL))
+    m.setSets(I, J)
+    m.setParameters(a, d)
+    m.setOption("-solver highs")
+    return m
+
+
 @pytest.mark.skipif(os.name == "nt", reason="uses ps")
 def test_cancel_stops_cmpl_and_solver(modelFile):
     def children():
@@ -273,19 +290,7 @@ def test_cancel_stops_cmpl_and_solver(modelFile):
                     found.append(comm)
         return found
 
-    rnd = random.Random(1)
-    values = [[rnd.randrange(100) for _ in range(40)] for _ in range(5)]
-    I, J = CmplSet("I"), CmplSet("J")
-    I.setValues(1, 5)
-    J.setValues(1, 40)
-    a, d = CmplParameter("a", I, J), CmplParameter("d", I)
-    a.setValues(values)
-    d.setValues([sum(row) // 2 for row in values])
-
-    m = Cmpl(modelFile(SLOW_MODEL))
-    m.setSets(I, J)
-    m.setParameters(a, d)
-    m.setOption("-solver highs")
+    m = slowModel(modelFile)
     m.start()
     end = time.time() + 15
     while time.time() < end and not any("highs" in c for c in children()):

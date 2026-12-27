@@ -65,6 +65,16 @@ class CmplTools(object):
         return str1 in str0
 
 
+def readTextFile(fileName):
+    """ content of a file written by CMPL - UTF-8, or the encoding of the system if the model uses it """
+    try:
+        with open(fileName, "r", encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        with open(fileName, "r", errors="replace") as f:
+            return f.read()
+
+
 def stopProcessTree(process, timeout=2):
     """ stops a process started with subprocess.Popen and all its descendants (cmpl -> solver)
 

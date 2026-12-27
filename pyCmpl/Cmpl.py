@@ -26,24 +26,18 @@
 #
 # **********************************************************************
 
-__version__ = "3.1.0"
+__version__ = "4.0.0.dev0"
 
 import os
 import threading
 import subprocess
 import sys
-import xmlrpc.client
-import time
 import tempfile
 import io
-import locale
 import numbers
-import pickle
-import traceback
 import shutil
 import collections
 
-import pathlib
 import platform
 
 from .CmplDefs import *
@@ -53,9 +47,6 @@ from .CmplTools import *
 from .CmplSolution import *
 from .CmplSet import *
 from .CmplParameter import *
-from .CmplInstance import *
-from .CmplXlsData import *
-from .CmplArgs import *
 from .CmplSolutionReport import *
 
 
@@ -66,8 +57,7 @@ def cmplBinary():
         2. binMac, binWin or binLinux in this package - platform wheels (tools/build_wheel.py)
            and apps that bundle CMPL this way
 
-        The cmpl start script in the PATH is not used - it runs the precompiler and cmplStarter
-        and does not accept the arguments of pyCmpl.
+        The cmpl start script in the PATH is not used, it does not accept the arguments of pyCmpl.
     """
     exe = 'cmpl.exe' if sys.platform == 'win32' else 'cmpl'
 
@@ -113,6 +103,7 @@ def _cmplValueList(values):
     if values and isinstance(values[0], list):
         return "".join(_cmplValueList(v) for v in values)
     return " ".join(_cmplValue(v) for v in values) + " \n"
+
 def _indexKey(indices):
     """ key of an element of m.x[...] from the indices in its name, e.g. "1,a" -> (1, "a")
 
@@ -133,36 +124,31 @@ def _indexValue(s):
             pass
     return s
 
-_dataStdinSupport = {}
+_urlSupport = {}
 
-def supportsDataStdin(cmplBin):
-    """ whether the CMPL binary can read the data via stdin (option -data-stdin)
+def supportsUrl(cmplBin):
+    """ whether the CMPL binary can solve a model on a CMPL server (option -url)
 
-        older CMPL versions read the data only from a file
+        Without it cmpl only warns about the unused option and solves the model locally.
     """
-    if cmplBin not in _dataStdinSupport:
+    if cmplBin not in _urlSupport:
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
         try:
-            res = subprocess.run([cmplBin, "-h"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            res = subprocess.run([cmplBin, "-help"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, creationflags=flags, timeout=30)
-            _dataStdinSupport[cmplBin] = b"-data-stdin" in res.stdout
-        except (OSError, subprocess.SubprocessError):
-            _dataStdinSupport[cmplBin] = False
-    return _dataStdinSupport[cmplBin]
+        except (OSError, subprocess.SubprocessError) as e:
+            raise CmplException("Can't run Cmpl binary " + cmplBin + ": " + str(e))
+        _urlSupport[cmplBin] = b"  -url <" in res.stdout
+    return _urlSupport[cmplBin]
 
 
 class Cmpl(threading.Thread):
-#class Cmpl:
 
     # Constructor and destructor
 
-    def __init__(self, model, cmplArgs=None):
+    def __init__(self, model):
 
         threading.Thread.__init__(self)
-
-        self.__compatibility = COMPATIBILITY
-
-        self.__runMode = PYCMPL
 
         if type(model) != str:
             raise CmplException(str(model) + " is not a valid file name for a Cmpl file")
@@ -181,59 +167,20 @@ class Cmpl(threading.Thread):
         self.__parameterList = []
         self.__optionsList = {}
 
-        self.__xlsData = None
-        self.__isXlsData = False
-        self.__xlsDataFile = ""
+        self.__dataFile = None
+        self.__xlsDataFile = None
+        self.__cmplUrl = ""
 
         self.__status = None
         self.__solutions = None
-        self.__solutionString = ""
 
-        self.__remoteMode = False
-        self.__remoteStatus = CMPL_UNKNOWN
-        self.__remoteStatusMessage = ""
-
-        self.__jobId = ""
-        self.__instStr = ""
-        self.__cmplInstance = None
-
-        self.__solver = "highs"
-
-        self.__cmplServer = None
-        self.__cmplUrl = ""
-        self.__cmplGridScheduler = None
-        self.__cmplGridSchedulerUrl = ""
-        self.__serverMode = SERVER_UNKNOWN
-
-        self.__cmplServerRunning = False
-
-        self.__maxCmplServerTries = 10
-        self.__maxCmplServerQueuingTime = 5 * 60  # in seconds
-
-        self.__cmplDataFile = None
-        self.__cmplMsgFile = None
-        self.__cmplSolFile = None
-
-        self.__refreshTime = 0.1
         self.__printOutput = False
 
         self.__isCleaned = False
         self.__debug = False
 
         self.__cmplBinHandler = None
-        self.__cmplBinName=""
-
         self.__cmplBinName = cmplBinary()
-
-        if cmplArgs:
-            self.__cmplArgs = cmplArgs
-            self.__runMode = self.__cmplArgs.runMode
-            # the solver of the cmpl command line (-solver) - otherwise the default is sent to a CmplServer
-            self.__solver = self.__cmplArgs.solver
-        else:
-            self.__preCompAlias = "cmpl__"+next(tempfile._get_candidate_names())+"__"
-            self.__cmplArgs = CmplArgs(self.__preCompAlias+".optcmpl")
-            self.__cmplArgs.setRunMode(PYCMPL)
 
         self.__solReport = None
 
@@ -241,124 +188,16 @@ class Cmpl(threading.Thread):
         self.__flushCounter=0
 
     def __del__(self):
-        if self.__runMode in (PYCMPL, CMPL_LOCAL, CMPL_REMOTE_SOLVE, CMPL_REMOTE_RETRIEVE):
-            try:
-                self.__cleanUp()
-                self.__cmplDataStr.close()
-            except Exception:
-                pass
+        try:
+            self.__cleanUp()
+            self.__cmplDataStr.close()
+        except Exception:
+            pass
 
     def __reduce__(self):
         return (self.__class__, (self.__cmplFile,))
 
     # public methods
-
-    def dump(self, name=None):
-        try:
-            if name is not None:
-                _dumpFileName = name
-            else:
-                _dumpFileName = tempfile.gettempdir() + os.sep + os.path.basename(self.__cmplFile) + ".dump"
-
-            _dumpFile = open(_dumpFileName, 'wb')
-
-            pickle.dump(self.__compatibility, _dumpFile)
-            pickle.dump(self.__baseName, _dumpFile)
-            pickle.dump(self.__setList, _dumpFile)
-            pickle.dump(self.__parameterList, _dumpFile)
-            pickle.dump(self.__optionsList, _dumpFile)
-            pickle.dump(self.__status, _dumpFile)
-            pickle.dump(self.__isXlsData, _dumpFile)
-            pickle.dump(self.__xlsDataFile, _dumpFile)
-            pickle.dump(self.__solutions, _dumpFile)
-            pickle.dump(self.__solutionString, _dumpFile)
-            pickle.dump(self.__remoteMode, _dumpFile)
-            pickle.dump(self.__remoteStatus, _dumpFile)
-            pickle.dump(self.__remoteStatusMessage, _dumpFile)
-            pickle.dump(self.__jobId, _dumpFile)
-            pickle.dump(self.__instStr, _dumpFile)
-            pickle.dump(self.__solver, _dumpFile)
-            pickle.dump(self.__cmplUrl, _dumpFile)
-            pickle.dump(self.__cmplGridSchedulerUrl, _dumpFile)
-            pickle.dump(self.__serverMode, _dumpFile)
-            pickle.dump(self.__runMode, _dumpFile)
-            pickle.dump(self.__cmplServerRunning, _dumpFile)
-            pickle.dump(self.__maxCmplServerTries, _dumpFile)
-            pickle.dump(self.__maxCmplServerQueuingTime, _dumpFile)
-            pickle.dump(self.__cmplDataFile, _dumpFile)
-            pickle.dump(self.__cmplMsgFile, _dumpFile)
-            pickle.dump(self.__cmplSolFile, _dumpFile)
-            pickle.dump(self.__cmplBinHandler, _dumpFile)
-            pickle.dump(self.__refreshTime, _dumpFile)
-            pickle.dump(self.__printOutput, _dumpFile)
-            pickle.dump(self.__isCleaned, _dumpFile)
-            pickle.dump(self.__debug, _dumpFile)
-            pickle.dump(self.__cmplFile, _dumpFile)
-            pickle.dump(self.__outputLeadString, _dumpFile)
-
-            _dumpFile.close()
-        except Exception:
-            traceback.print_exc(file=sys.stdout)
-            raise CmplException("Internal error, cannot write dump: " + str(sys.exc_info()[1]))
-
-    def load(self, name=None):
-        try:
-            if name is not None:
-                _dumpFileName = name
-            else:
-                _dumpFileName = tempfile.gettempdir() + os.sep + os.path.basename(self.__cmplFile) + ".dump"
-
-            _dumpFile = open(_dumpFileName, 'rb')
-
-            self.__compatibility = pickle.load(_dumpFile)
-            self.__baseName = pickle.load(_dumpFile)
-            self.__setList = pickle.load(_dumpFile)
-            self.__parameterList = pickle.load(_dumpFile)
-            self.__optionsList = pickle.load(_dumpFile)
-            self.__status = pickle.load(_dumpFile)
-            self.__isXlsData = pickle.load(_dumpFile)
-            self.__xlsDataFile = pickle.load(_dumpFile)
-            self.__solutions = pickle.load(_dumpFile)
-            self.__solutionString = pickle.load(_dumpFile)
-            self.__remoteMode = pickle.load(_dumpFile)
-            self.__remoteStatus = pickle.load(_dumpFile)
-            self.__remoteStatusMessage = pickle.load(_dumpFile)
-            self.__jobId = pickle.load(_dumpFile)
-            self.__instStr = pickle.load(_dumpFile)
-            self.__solver = pickle.load(_dumpFile)
-            self.__cmplUrl = pickle.load(_dumpFile)
-            self.__cmplGridSchedulerUrl = pickle.load(_dumpFile)
-            self.__serverMode = pickle.load(_dumpFile)
-
-            if self.__serverMode == STANDALONE_SERVER:
-                if self.__cmplUrl:
-                    self.__cmplServer = xmlrpc.client.ServerProxy(self.__cmplUrl)
-            if self.__serverMode == CMPL_GRID:
-                if self.__cmplUrl:
-                    self.__cmplServer = xmlrpc.client.ServerProxy(self.__cmplUrl, allow_none=False)
-                if self.__cmplGridSchedulerUrl:
-                    self.__cmplGridScheduler = xmlrpc.client.ServerProxy(self.__cmplGridSchedulerUrl)
-
-            self.__runMode = pickle.load(_dumpFile)
-            self.__cmplServerRunning = pickle.load(_dumpFile)
-            self.__maxCmplServerTries = pickle.load(_dumpFile)
-            self.__maxCmplServerQueuingTime = pickle.load(_dumpFile)
-            self.__cmplDataFile = pickle.load(_dumpFile)
-            self.__cmplMsgFile = pickle.load(_dumpFile)
-            self.__cmplSolFile = pickle.load(_dumpFile)
-            self.__cmplBinHandler = pickle.load(_dumpFile)
-            self.__refreshTime = pickle.load(_dumpFile)
-            self.__printOutput = pickle.load(_dumpFile)
-            self.__isCleaned = pickle.load(_dumpFile)
-            self.__debug = pickle.load(_dumpFile)
-            self.__cmplFile = pickle.load(_dumpFile)
-            self.__outputLeadString = pickle.load(_dumpFile)
-
-            _dumpFile.close()
-
-            os.remove(_dumpFileName)
-        except Exception:
-            raise CmplException("No CmplServer object exists. Please send your problem to a CmplServer before other actions.")
 
     @property
     def modelName(self):
@@ -367,10 +206,6 @@ class Cmpl(threading.Thread):
     @property
     def problem(self):
         return self.__baseName
-
-    @property
-    def refreshTime(self):
-        return self.__refreshTime
 
     @property
     def cmplMessages(self):
@@ -435,8 +270,6 @@ class Cmpl(threading.Thread):
 
     @property
     def cmplStatusText(self):
-        if self.__remoteMode and self.__remoteStatus != CMPL_UNKNOWN:
-            return CMPL_STATUS_TXT[self.__remoteStatus]
         return CMPL_STATUS_TXT[self.cmplStatus]
 
     @property
@@ -450,38 +283,33 @@ class Cmpl(threading.Thread):
         return "SOLVER_OK" if self.solverStatus == SOLVER_OK else "SOLVER_FAILED"
 
     @property
-    def jobId(self):
-        return self.__jobId
-
-    @property
     def isDebug(self):
         return self.__debug
 
     def setDataFile(self, dataFile):
-        self.__cmplDataFile=dataFile
+        """ CmplData file that is read instead of <model>.cdat (%data without a file name in the model) """
+        self.__dataFile = self.__existingFile(dataFile)
 
     def setXlsDataFile(self, xlsDataFile):
-        self.__xlsData = CmplXlsData(xlsDataFile, self.__cmplArgs)
-        self.__xlsDataFile=xlsDataFile
-        self.__isXlsData=True
+        """ CmplXlsData file that is read instead of <model>.xdat (%xlsdata without a file name in the model)
 
-        if self.__xlsData:
-            tmpSets,tmpPars = self.__xlsData.readXlsData()
-            if tmpSets:
-                self.setSets(tmpSets)
-            if tmpPars:
-                self.setParameters(tmpPars)
+            cmpl reads the Excel file and writes the solution to it, Excel is not needed
+        """
+        self.__xlsDataFile = self.__existingFile(xlsDataFile)
 
-    def setRunMode(self, mode):
-        self.__runMode = mode
+    @staticmethod
+    def __existingFile(fileName):
+        if fileName is None:
+            return None
+        if not os.path.isfile(fileName):
+            raise CmplException("data file " + str(fileName) + " does not exist.")
+        # relative to the working directory of the application
+        return os.path.abspath(fileName)
 
     def setOutput(self, ok=False, lStr=None):
         self.__printOutput = ok
         if lStr is not None:
             self.__outputLeadString = lStr
-
-    def setRefreshTime(self, rTime):
-        self.__refreshTime = rTime
 
     def setSet(self, set):
         if not isinstance(set, CmplSet):
@@ -519,8 +347,6 @@ class Cmpl(threading.Thread):
         if type(option) != str:
             raise CmplException(str(option) + " is not a valid CMPL option ")
         else:
-            if self.__cmplServerRunning:
-                print("Option <"+option+"> is ignored, because problem has been connected with a CMPLServer before.")
             # a new position - len() could be the position of an existing option after delOption
             pos = max(self.__optionsList, default=-1) + 1
             self.__optionsList[pos] = option
@@ -530,8 +356,6 @@ class Cmpl(threading.Thread):
         if type(optionList) != dict:
             raise CmplException("Wrong option list ")
         else:
-            if self.__cmplServerRunning:
-                print("Options are ignored, because problem has been connected with a CMPLServer before.")
             self.__optionsList = optionList
 
     def delOption(self, pos):
@@ -542,20 +366,6 @@ class Cmpl(threading.Thread):
 
     def delOptions(self):
         self.__optionsList = {}
-
-    def setMaxServerQueuingTime(self, qTime):
-        self.__maxCmplServerQueuingTime = qTime
-
-    @property
-    def maxServerQueuingTime(self):
-        return self.__maxCmplServerQueuingTime
-
-    def setMaxServerTries(self, tries):
-        self.__maxCmplServerTries = tries
-
-    @property
-    def maxServerTries(self):
-        return self.__maxCmplServerTries
 
     def debug(self, mode=True):
         self.__debug = mode
@@ -587,131 +397,40 @@ class Cmpl(threading.Thread):
             self.__elementByName(s.constraints)
 
     def solve(self):
-        self.__isCleaned=False
-
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplServer")
-
-            self.__status = CmplMessages()
-            self.__solutions = CmplSolutions()
-
-            tries = 0
-            while True: # loop is intended for CMPLGrid
-                self.__isCleaned = False
-                try:
-                    if self.__remoteStatus == CMPLSERVER_CLEANED:
-                        self.connect(self.__cmplUrl)
-
-                    if self.__serverMode == CMPL_GRID and self.__remoteStatus == CMPLSERVER_ERROR:
-                        self.connect(self.__cmplUrl)
-
-                    if self.__remoteStatus == CMPLGRID_SCHEDULER_BUSY:
-                        startTime = time.time()
-                        while self.__remoteStatus != CMPLGRID_SCHEDULER_OK:
-                            time.sleep(self.__refreshTime)
-                            self.__knockScheduler()
-
-                            if (time.time() - startTime) >= self.__maxCmplServerQueuingTime:
-                                self.__cleanUp()
-                                raise CmplException("maximum CmplServer queuing time is exceeded.")
-
-                    self.send()
-
-                    if self.__debug:
-                        instFile = self.__baseName + ".cinst"
-                        try:
-                            f = open(instFile, 'w')
-                            f.write(self.__instStr)
-                            f.close()
-                        except IOError as e:
-                            raise CmplException("IO error for file " + instFile + ": " + e.strerror)
-
-                    if self.__remoteStatus == CMPLSERVER_BUSY:
-                        startTime = time.time()
-
-                    while self.__remoteStatus != PROBLEM_FINISHED:
-                        self.knock()
-
-                        time.sleep(self.__refreshTime)
-                        if self.__remoteStatus == CMPLSERVER_BUSY and (
-                                time.time() - startTime) >= self.__maxCmplServerQueuingTime:
-                            raise CmplException("maximum CmplServer queuing time is exceeded.")
-
-                    self.retrieve()
-                    break
-
-                except CmplException as e:
-                    if self.__serverMode == CMPL_GRID and self.__remoteStatus == CMPLSERVER_ERROR and self.__cmplGridSchedulerUrl != "":
-                        try:
-                            self.__cmplServerExecute("cmplServerFailed")
-                            self.__handleOutput(
-                                "CmplServer failed <" + self.__cmplUrl + ">: Problem will be newly connected to CmplGridScheduler and commited to another CmplServer.")
-
-                            self.__cmplUrl = self.__cmplGridSchedulerUrl
-                            self.__cmplGridSchedulerUrl = ""
-                            self.__cmplGridScheduler = None
-                            self.__cmplServer = None
-                        except  CmplException as e:
-                            raise CmplException("CmplGridScheduler failed: " + e.msg)
-
-                        tries += 1
-                        if tries == self.__maxCmplServerTries:
-                            raise CmplException(e.msg)
-
-                        continue
-                    else:
-                        if self.__cmplArgs.msgFile:
-                            self.saveCmplMessageFile(self.__cmplArgs.msgFile)
-                        raise CmplException(e.msg)
-
-        else:
-            if self.__cmplArgs.runMode==PYCMPL:
-                # temporary files in an own directory - the model directory stays untouched
-                # and parallel runs of the same model don't interfere
-                self.__tmpDir = tempfile.mkdtemp(prefix="cmpl_")
-                tmpPrefix = os.path.join(self.__tmpDir, os.path.basename(self.__baseName))
-                self.__cmplDataFile = tmpPrefix + ".cdat"
-            else:
-                tmpPrefix = self.__baseName
-                if not self.__cmplDataFile:
-                    self.__cmplDataFile = tmpPrefix + ".cdat"
-
-            self.__cmplMsgFile = tmpPrefix + ".cmsg"
-            self.__cmplSolFile = tmpPrefix + ".csol"
+        """ solves the model with cmpl - locally or on the CMPL server of connect() """
+        self.__isCleaned = False
+        try:
+            # temporary files in an own directory - the model directory stays untouched
+            # and parallel runs of the same model don't interfere
+            self.__tmpDir = tempfile.mkdtemp(prefix="cmpl_")
+            tmpPrefix = os.path.join(self.__tmpDir, os.path.basename(self.__baseName))
+            cmplMsgFile = tmpPrefix + ".cmsg"
+            cmplSolFile = tmpPrefix + ".csol"
 
             self.__cmplDataElements()
 
-            self.__status = CmplMessages(self.__cmplMsgFile)
-            self.__solutions = CmplSolutions(self.__cmplSolFile)
+            self.__status = CmplMessages(cmplMsgFile)
+            self.__solutions = CmplSolutions(cmplSolFile)
 
-            if self.__cmplArgs.runMode==PYCMPL:
-                cmdList = [self.__cmplBinName, self.__cmplFile, "-solution", self.__cmplSolFile]
-            else:
-                cmdList = [self.__cmplBinName,  "-solution"]
+            cmdList = [self.__cmplBinName, self.__cmplFile, "-solution", cmplSolFile]
+            for option in self.__optionsList.values():
+                cmdList += option.split()
+            if self.__cmplUrl:
+                cmdList += ["-url", self.__cmplUrl]
+            cmdList += ["-cmsg", cmplMsgFile]
 
-            for opt in self.__optionsList:
-                tmpOpt = self.__optionsList[opt].split()
-                for o in tmpOpt:
-                    cmdList.append(o)
-
-            cmdList.append("-cmsg")
-            cmdList.append(self.__cmplMsgFile)
-
-            dataArgs, cmplData = self.__cmplDataArgs()
+            dataArgs, cmplData = self.__cmplDataArgs(tmpPrefix + ".cdat")
             cmdList += dataArgs
 
             self.__runCmpl(cmdList, cmplData)
 
             self.__solutions.readSolution()
-            self.__solReport=CmplSolutionReport(self.__solutions)
+            self.__solReport = CmplSolutionReport(self.__solutions)
 
             self.conByName()
             self.varByName()
-
-            self.__writeSolToXls()
-
-        self.__cleanUp()
+        finally:
+            self.__cleanUp()
 
     def run(self):
         try:
@@ -720,210 +439,23 @@ class Cmpl(threading.Thread):
             sys.stderr.write(e.msg + "\n")
 
     def connect(self, cmplUrl):
-        if self.__remoteStatus != CMPL_UNKNOWN and self.__remoteStatus != CMPLSERVER_CLEANED and self.__serverMode != CMPL_GRID:
-            raise CmplException("Problem is still connected with CMPLServer: at " + cmplUrl + " with jobId " + self.__jobId)
+        """ solve() uses the CMPL server at this url
 
-        self.__runCmplPreComp()
-        self.setOption("-mark-used solutionAscii solutionCsv")
-
-        tries = 0
-        while True:
-            self.__remoteMode = True
-            self.__remoteStatus = CMPL_UNKNOWN
-            self.__serverMode = STANDALONE_SERVER
-            self.__cmplServer = None
-            self.__cmplUrl = cmplUrl
-            self.__cmplGridSchedulerUrl = ""
-            self.__cmplGridScheduler = None
-
-            try:
-                self.__cmplServer = xmlrpc.client.ServerProxy(cmplUrl)
-                ret = self.__cmplServer.getJobId(os.path.basename(escape(self.__cmplFile)), self.__solver,self.__compatibility)
-                self.__remoteStatus = ret[0]
-
-                if self.__remoteStatus == CMPLSERVER_OK or self.__remoteStatus == CMPLGRID_SCHEDULER_OK or self.__remoteStatus == CMPLGRID_SCHEDULER_BUSY:
-                    self.__jobId = ret[2]
-
-                if self.__remoteStatus == CMPLSERVER_OK or self.__remoteStatus == CMPLSERVER_ERROR:
-                    self.__serverMode = STANDALONE_SERVER
-
-                elif self.__remoteStatus == CMPLGRID_SCHEDULER_OK or self.__remoteStatus == CMPLGRID_SCHEDULER_ERROR or self.__remoteStatus == CMPLGRID_SCHEDULER_BUSY:
-                    self.__serverMode = CMPL_GRID
-                    self.__handleOutput("Connected with CmplGridScheduler at " + self.__cmplUrl + " with jobId " + self.__jobId)
-
-                    if self.__remoteStatus == CMPLGRID_SCHEDULER_OK:
-                        self.__connectServerViaScheduler(ret[1])
-                        self.__serverMode = CMPL_GRID
-            except Exception:
-                tries += 1
-
-                ret = str(sys.exc_info()[1])
-                self.__cmplServer = None
-
-                if self.__remoteStatus != CMPL_UNKNOWN:
-                    if tries == self.__maxCmplServerTries:
-                        raise CmplException("CmplServer error: " + ret)
-                    else:
-                        continue
-                else:
-                    raise CmplException("CmplServer error: " + ret)
-
-            break
-
-        if self.__remoteStatus == CMPLSERVER_ERROR or self.__remoteStatus == CMPLGRID_SCHEDULER_ERROR:
-            self.__cleanUp()
-            raise CmplException(ret[1])
-
-        self.__cmplServerRunning = True
-
-        if self.__serverMode != CMPL_GRID:
-            self.__handleOutput("Connected with CmplServer at " + self.__cmplUrl + " with jobId " + self.__jobId + \
-                                " >> maxServerTries <" + str(self.__maxCmplServerTries) + "> maxQueuingTime <" + \
-                                str(self.__maxCmplServerQueuingTime) + ">")
-
-        if self.__remoteStatus == CMPLGRID_SCHEDULER_BUSY:
-            self.__handleOutput(ret[1])
+            cmpl communicates with the server (option -url) and also finds the API key
+        """
+        if type(cmplUrl) != str or not cmplUrl.strip():
+            raise CmplException(str(cmplUrl) + " is not a valid url of a CMPL server")
+        if not supportsUrl(self.__cmplBinName):
+            raise CmplException("This CMPL can't solve models on a CMPL server (no option -url): " + self.__cmplBinName)
+        self.__cmplUrl = cmplUrl.strip()
 
     def disconnect(self):
-        self.__cleanUp()
-
-        self.__remoteStatus = CMPL_UNKNOWN
-        self.__cmplServer = None
+        """ solve() runs locally again """
         self.__cmplUrl = ""
-        self.__remoteMode = False
-        self.__serverMode = STANDALONE_SERVER
-
-    def send(self):
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplServer")
-
-            if self.__remoteStatus == CMPLSERVER_CLEANED:
-                self.connect(self.__cmplUrl)
-
-            self.knock()
-            if self.__remoteStatus == PROBLEM_RUNNING:
-                raise CmplException("Don't send the problem again before the CmplServer finished the previous one")
-
-            self.__cmplDataElements()
-
-            self.__status = CmplMessages()
-            self.__solutions = CmplSolutions()
-            self.__cmplInstance = CmplInstance()
-            self.__instStr = self.__cmplInstance.cmplInstanceStr(self.__cmplFile, self.__cmplArgs, list(self.__optionsList.values()),
-                                                                 self.__cmplDataStr.getvalue(), self.__jobId)
-
-            ret = self.__cmplServerExecute("send")
-
-            self.__remoteStatus = ret[0]
-            if self.__remoteStatus == CMPLSERVER_ERROR:
-                self.__cleanUp()
-                raise CmplException(ret[1])
-
-            if self.__runMode==PYCMPL:
-                os.remove(self.__preCompAlias+".optcmpl")
-                os.remove(self.__preCompAlias+".precmpl")
-                os.remove(self.__preCompAlias+".extdata")
-
-        else:
-            raise CmplException("Cmpl::send can only be used in remote mode")
-
-    def knock(self):
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplServer")
-
-            if self.__remoteStatus == CMPLSERVER_CLEANED:
-                raise CmplException("Model was received and cleaned on the CmplServer")
-
-            if self.__remoteStatus != PROBLEM_CANCELED:
-
-                ret = self.__cmplServerExecute("knock")
-                self.__remoteStatus = ret[0]
-
-                self.__handleOutput(ret[2])
-
-                if self.__remoteStatus == CMPLSERVER_ERROR or self.__remoteStatus == CMPL_FAILED:
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-
-        else:
-            raise CmplException("Cmpl::knock can only be used in remote mode")
-
-    def retrieve(self):
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplServer")
-
-            if self.__remoteStatus == CMPLSERVER_CLEANED:
-                raise CmplException("Model was received and cleaned from the CmplServer")
-
-            self.knock()
-
-            if self.__remoteStatus == PROBLEM_FINISHED:
-                ret = self.__cmplServerExecute("getCmplMessages")
-
-                self.__remoteStatus = ret[0]
-                if self.__remoteStatus == CMPLSERVER_ERROR:
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-                else:
-                    self.__status.readCmplMessages(ret[2])
-
-                if self.__status.cmplStatus == CMPL_FAILED:
-                    self.__cleanUp()
-                    raise CmplException("Cmpl finished with errors", self.__status.cmplMessageList)
-
-                ret = self.__cmplServerExecute("getSolutions")
-
-                self.__remoteStatus = ret[0]
-                if self.__remoteStatus == CMPLSERVER_ERROR:
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-                else:
-                    self.__solutionString = ret[2]
-                    self.__solutions.readSolution(self.__solutionString)
-
-                self.__solReport=CmplSolutionReport(self.__solutions)
-
-                self.conByName()
-                self.varByName()
-                self.__writeSolToXls()
-
-                self.__cleanUp()
-
-            else:
-                if self.__remoteStatus == PROBLEM_CANCELED:
-                    raise CmplException("Model has been canceled by user, cannot retrieve the solution")
-                else:
-                    raise CmplException("Model is still running, cannot retrieve the solution")
-        else:
-            raise CmplException("Cmpl::retrieve can only be used in remote mode")
 
     def cancel(self):
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplServer")
-
-            if self.__remoteStatus == CMPLSERVER_CLEANED:
-                raise CmplException("Model has been received and cleaned from the CmplServer")
-
-            if self.__remoteStatus != PROBLEM_CANCELED:
-
-                ret = self.__cmplServerExecute("cancel")
-                self.__remoteStatus = ret[0]
-                if self.__remoteStatus == CMPLSERVER_ERROR:
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-
-                ret = self.__cmplServerExecute("removeProblem")
-                if ret[0] == CMPLSERVER_ERROR:
-                    self.__remoteStatus = CMPLSERVER_ERROR
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-                self.__remoteStatus = CMPLSERVER_CLEANED
-        else:
-            self.__cleanUp()
+        """ stops a running solve() - cmpl and all processes it has started """
+        self.__cleanUp()
 
     def saveSolution(self, solFileName=None):
         if self.__solutions.nrOfSolutions > 0:
@@ -971,35 +503,13 @@ class Cmpl(threading.Thread):
 
     # private methods								*
 
-    def __runCmplPreComp(self):
-        if self.__cmplArgs.runMode==PYCMPL:
-
-            cmdList = [self.__cmplBinName, self.__cmplFile, "-o-opt", self.__preCompAlias+".optcmpl", "-o-pre", self.__preCompAlias+".precmpl" , "-o-extern", self.__preCompAlias+".extdata", "-modules" , "precomp", "-no-warn-unused"]
-
-            for opt in self.__optionsList:
-                tmpOpt = self.__optionsList[opt].split()
-                for o in tmpOpt:
-                    cmdList.append(o)
-
-            cmdList.append("-cmsg")
-            if not self.__cmplMsgFile:
-                self.__cmplMsgFile = os.path.splitext(self.__cmplFile)[0]+".cmsg"
-            cmdList.append(self.__cmplMsgFile)
-            self.__status = CmplMessages(self.__cmplMsgFile)
-
-            self.__runCmpl(cmdList)
-            self.__cmplArgs.parseOptFile()
-
-            self.__solver=self.__cmplArgs.solver
-
     def __runCmpl(self, cmdList, inputData=""):
         # no console window on Windows (GUI apps like LogisticsLab or the CMPL IDE)
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
         # without output stdout is not read - DEVNULL, otherwise cmpl could block on a full pipe
         stdout = subprocess.PIPE if self.__printOutput else subprocess.DEVNULL
         stdin = subprocess.PIPE if inputData else None
-        # same encoding as formerly used for writing the cmplData file
-        inputBytes = inputData.encode(locale.getpreferredencoding(False)) if inputData else None
+        inputBytes = inputData.encode("utf-8") if inputData else None
         self.__cmplBinHandler = subprocess.Popen(cmdList, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, creationflags=flags)
 
         try:
@@ -1044,35 +554,8 @@ class Cmpl(threading.Thread):
             if self.__debug:
                 input("Hit Enter to exit")
 
-            if self.__remoteMode:
-                if not (self.__serverMode == CMPL_GRID and self.__cmplGridSchedulerUrl == ""):
-                    if (self.__remoteStatus != PROBLEM_FINISHED and self.__remoteStatus != CMPLSERVER_ERROR and self.__remoteStatus != PROBLEM_CANCELED):
-                        if self.__cmplServerRunning:
-                            self.__cmplServerExecute("cancel")
-
-                    if (self.__remoteStatus != CMPLSERVER_CLEANED and self.__remoteStatus != CMPLSERVER_ERROR):
-                        self.__cmplServerExecute("removeProblem")
-                        self.__remoteStatus = CMPLSERVER_CLEANED
-
-                if self.__serverMode == CMPL_GRID:
-                    if self.__remoteStatus == CMPLGRID_SCHEDULER_BUSY or self.__remoteStatus == CMPLGRID_SCHEDULER_UNKNOWN:
-                        self.__cmplServerExecute("disconnectFromScheduler")
-
-            elif self.__cmplBinHandler != None:
-                # cmpl and the solver it has started (e.g. HiGHS)
-                stopProcessTree(self.__cmplBinHandler)
-
-            if self.__cmplDataFile != None and not self.__remoteMode and (self.__cmplArgs.runMode==PYCMPL or self.__isXlsData):
-                if os.path.isfile(self.__cmplDataFile):
-                    os.remove(self.__cmplDataFile)
-
-            if self.__cmplMsgFile and not self.__cmplArgs.msgFile:
-                if os.path.isfile(self.__cmplMsgFile):
-                    os.remove(self.__cmplMsgFile)
-
-            if self.__cmplSolFile and not self.__cmplArgs.solFile:
-                if os.path.isfile(self.__cmplSolFile):
-                    os.remove(self.__cmplSolFile)
+            # cmpl and the solver it has started (e.g. HiGHS)
+            stopProcessTree(self.__cmplBinHandler)
 
             if self.__tmpDir:
                 shutil.rmtree(self.__tmpDir, ignore_errors=True)
@@ -1080,43 +563,34 @@ class Cmpl(threading.Thread):
 
             self.__isCleaned = True
 
-    def __cmplDataArgs(self):
+    def __cmplDataArgs(self, debugFile):
         """ command line arguments that hand the data over to cmpl
 
             returns the arguments and the data to write to stdin of cmpl
         """
+        args = []
+        if self.__dataFile:
+            args += ["-cdat", self.__dataFile]
+        if self.__xlsDataFile:
+            args += ["-xdat", self.__xlsDataFile]
+
         cmplData = self.__cmplDataStr.getvalue()
-        if not cmplData:
-            return [], ""
+        if cmplData:
+            if self.__dataFile:
+                raise CmplException("Use either setDataFile or sets and parameters of the application - "
+                                    "both are the data of %data without a file name")
+            if self.__debug:
+                self.__writeCmplDataFile(debugFile, cmplData)
+            # cmpl treats the data from stdin as content of the default data file of the model
+            args += ["-data-stdin", "{}.cdat"]
+        return args, cmplData
 
-        if self.__debug:
-            self.__writeCmplDataFile()
-
-        if supportsDataStdin(self.__cmplBinName):
-            # cmpl treats the data from stdin as content of the data file
-            if self.__cmplArgs.runMode == PYCMPL:
-                dataName = "{}.cdat"            # default data file of the model
-            else:
-                dataName = self.__cmplDataFile  # alias of the CmplXlsData file
-            return ["-data-stdin", dataName], cmplData
-
-        # older cmpl without -data-stdin: the data is read from a file
-        if not self.__debug:
-            self.__writeCmplDataFile()
-        if self.__cmplArgs.runMode == PYCMPL:
-            # cmpl derives {} from the model file name up to its last '.'
-            dotPos = self.__cmplFile.rfind('.')
-            cmplFileBase = self.__cmplFile[:dotPos] if dotPos >= 0 else self.__cmplFile
-            return ["-filealias", cmplFileBase + ".cdat=" + self.__cmplDataFile], ""
-        return [], ""
-
-    def __writeCmplDataFile(self):
+    def __writeCmplDataFile(self, fileName, cmplData):
         try:
-            f = open(self.__cmplDataFile, 'w')
-            f.write(self.__cmplDataStr.getvalue())
-            f.close()
+            with open(fileName, 'w', encoding="utf-8") as f:
+                f.write(cmplData)
         except IOError as e:
-            raise CmplException("IO error for cmplDateFile " + self.__cmplDataFile + ": " + e.strerror)
+            raise CmplException("IO error for cmplDataFile " + fileName + ": " + e.strerror)
 
     def __cmplDataElements(self):
         """ generates the cmpl data of the sets and parameters (anew for every run) """
@@ -1227,7 +701,7 @@ class Cmpl(threading.Thread):
 
     def __handleOutput(self, oStr):
         if type(oStr)==bytes:
-            oStr=oStr.decode("utf-8")
+            oStr=oStr.decode("utf-8", errors="replace")
         if oStr:
             if self.__printOutput:
                 self.__flushCounter+=1
@@ -1238,84 +712,3 @@ class Cmpl(threading.Thread):
                 if self.__flushCounter>10:
                     sys.stdout.flush()
                     self.__flushCounter=0
-
-    def __connectServerViaScheduler(self, cmplUrl):
-        self.__cmplGridSchedulerUrl = self.__cmplUrl
-        self.__cmplUrl = cmplUrl
-        self.__cmplGridScheduler = self.__cmplServer
-        self.__serverMode = CMPL_GRID
-
-        try:
-            self.__cmplServer = xmlrpc.client.ServerProxy(self.__cmplUrl, allow_none=False)
-            self.__handleOutput("Connected with CmplServer at " + self.__cmplUrl + " with jobId " + self.__jobId + \
-                                " >> maxServerTries <" + str(self.__maxCmplServerTries) + "> maxQueuingTime <" + str(
-                self.__maxCmplServerQueuingTime) + ">")
-
-        except Exception:
-            self.__remoteStatus = CMPLSERVER_ERROR
-            raise CmplException(str(sys.exc_info()[1]))
-
-    def __knockScheduler(self):
-        if self.__remoteMode:
-            if not self.__cmplServerRunning:
-                raise CmplException("Model is not connected to a CmplScheduler")
-
-            if self.__remoteStatus != PROBLEM_CANCELED:
-
-                ret = self.__cmplServerExecute("knock")
-
-                self.__remoteStatus = ret[0]
-
-                if self.__remoteStatus == CMPLGRID_SCHEDULER_ERROR:
-                    self.__cleanUp()
-                    raise CmplException(ret[1])
-                elif self.__remoteStatus == CMPLGRID_SCHEDULER_OK:
-                    self.__connectServerViaScheduler(ret[1])
-        else:
-            raise CmplException("Cmpl::knock can only be used in remote mode")
-
-    def __cmplServerExecute(self, method=""):
-        ret = []
-        tries = 0
-        while True:
-            try:
-                if method == "cancel":
-                    ret = self.__cmplServer.cancel(self.__jobId)
-                elif method == "removeProblem":
-                    ret = self.__cmplServer.removeProblem(self.__jobId)
-                elif method == "send":
-                    ret = self.__cmplServer.send(self.__instStr)
-                elif method == "knock":
-                    ret = self.__cmplServer.knock(self.__jobId)
-                elif method == "getCmplMessages":
-                    ret = self.__cmplServer.getCmplMessages(self.__jobId)
-                elif method == "getSolutions":
-                    ret = self.__cmplServer.getSolutions(self.__jobId)
-                elif method == "cmplServerFailed":
-                    ret = self.__cmplGridScheduler.cmplServerFailed(self.__cmplUrl)
-                elif method == "disconnectFromScheduler":
-                    ret = self.__cmplServer.disconnectProblem(self.__jobId)
-            except Exception:
-                tries += 1
-                if tries == self.__maxCmplServerTries:
-                    self.__remoteStatus = CMPLSERVER_ERROR
-                    self.__cleanUp()
-                    raise CmplException("CmplServer error : " + str(sys.exc_info()[1]))
-                time.sleep(self.__refreshTime)
-                continue
-            break
-        return ret
-
-    def __writeSolToXls(self):
-        if self.__isXlsData and self.__solutions.nrOfSolutions > 0:
-            if not self.__xlsData:
-                self.__xlsData=CmplXlsData(self.__xlsDataFile,  self.__cmplArgs)
-            if not self.__cmplArgs.isSilent:
-                print("CMPL: Writing solution to Excel file <"+self.__xlsData.xlsFile+">")
-
-            for idx,o in enumerate(self.__xlsData.solutionElements):
-                if o.outType!="info":
-                    s = getattr(self, o.name)
-                else:
-                    s=None
-                self.__xlsData.writeSolElemToXls(s,idx, self.__solutions)

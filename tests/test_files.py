@@ -1,4 +1,4 @@
-""" CmplMessages, CmplSolutions, CmplInstance and the package namespace - no CMPL binary needed """
+""" CmplMessages, CmplSolutions and the package namespace - no CMPL binary needed """
 
 import subprocess
 import sys
@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from pyCmpl import CmplMessages, CmplSolutions, CmplInstance, CmplException, CMPL_FAILED
+from pyCmpl import CmplMessages, CmplSolutions, CmplException, CMPL_FAILED
 
 MSG = """<?xml version="1.0" encoding="UTF-8"?>
 <CmplMessages version="1.2">
@@ -101,9 +101,12 @@ def test_wrong_solution_file():
         CmplSolutions().readSolution('<?xml version="1.0"?>\n<Other/>\n')
 
 
-def test_instance_with_missing_folder(tmp_path):
-    with pytest.raises(CmplException):
-        CmplInstance().writeCmplInstance(str(tmp_path / "missing") + "/", "<CmplInstance/>")
+def test_solution_file_in_the_encoding_of_the_system(tmp_path):
+    f = tmp_path / "x.csol"
+    f.write_bytes(SOL.replace("x[1,p]", "x[1,\u00f6]").encode("latin-1"))
+    s = CmplSolutions(str(f))
+    s.readSolution()
+    assert s.solution.variables[0].activity == 3
 
 
 def test_star_import_keeps_builtins():
@@ -113,7 +116,7 @@ def test_star_import_keeps_builtins():
             "leaked = [n for n in ('e', 'pi', 'log', 'floor', 'os', 'time', 're', 'subprocess') if n in globals()]\n"
             "assert not leaked, leaked\n"
             "for n in ('Cmpl', 'CmplSet', 'CmplParameter', 'CmplException', 'CmplSolutions', 'CmplMessages',\n"
-            "          'CmplXlsData', 'CmplArgs', 'CmplInstance', 'SOLVER_OK', 'CMPL_OK', 'PYCMPL', 'CMPL_STATUS_TXT'):\n"
+            "          'SOLVER_OK', 'CMPL_OK', 'CMPL_STATUS_TXT'):\n"
             "    assert n in globals(), n\n")
     from conftest import SRC
     res = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r)\n" % SRC + code],

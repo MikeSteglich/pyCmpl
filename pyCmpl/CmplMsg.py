@@ -33,6 +33,7 @@ from xml.sax.saxutils import escape
 
 from .CmplDefs import *
 from .CmplException import *
+from .CmplTools import readTextFile
 
 # CMPL writes the attributes of messages not always escaped (e.g. location) - the file is read
 # line by line and tolerant, html.unescape keeps invalid entities like a single "&" as they are
@@ -118,8 +119,7 @@ class CmplMessages(object):
             if not os.path.isfile(self.__msgFile):
                 raise CmplException("CMPL failed.")
             try:
-                with open(self.__msgFile, "r") as f:
-                    msgStr = f.read()
+                msgStr = readTextFile(self.__msgFile)
             except IOError:
                 raise CmplException("IO error for " + source)
 
@@ -181,7 +181,7 @@ class CmplMessages(object):
             lines.append("\t</messages>")
         lines.append("</CmplMessages>")
         try:
-            with open(fileName, "w") as f:
+            with open(fileName, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
         except IOError:
             raise CmplException("IO error for CmplMessage file " + fileName)

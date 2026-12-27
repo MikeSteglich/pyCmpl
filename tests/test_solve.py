@@ -1,13 +1,15 @@
 """ solving with the CMPL binary (CMPLHOME or bundled), the tests are skipped without it """
 
 import os
+import random
+import subprocess
+import time
 import xml.etree.ElementTree as ET
 
 import pytest
 
 from pyCmpl import (Cmpl, CmplSet, CmplParameter, CmplException,
                     SOLVER_OK, SOLVER_FAILED, CMPL_OK, CMPL_FAILED, CMPL_UNKNOWN)
-from pyCmpl.Cmpl import supportsDataStdin, cmplBinary
 
 from conftest import LP_MODEL
 
@@ -146,10 +148,10 @@ def test_options(modelFile):
 
 
 def test_name_of_model_element_does_not_replace_method(modelFile):
-    m = Cmpl(modelFile("variables: send: real[0..5];\nobjectives: send -> max;\nconstraints: c: send <= 5;\n"))
+    m = Cmpl(modelFile("variables: cancel: real[0..5];\nobjectives: cancel -> max;\nconstraints: c: cancel <= 5;\n"))
     m.solve()
-    assert callable(m.send)
-    assert m.getVarByName("send").activity == 5
+    assert callable(m.cancel)
+    assert m.getVarByName("cancel").activity == 5
 
 
 def test_save_solution_files(modelFile, tmp_path):
@@ -194,15 +196,103 @@ def test_no_files_in_model_directory(modelFile):
     assert os.listdir(modelDir) == ["model.cmpl"]
 
 
-def test_cmpl_without_data_stdin(modelFile, monkeypatch):
-    """ older CMPL versions read the data from a file """
-    import sys
-    cmplModule = sys.modules["pyCmpl.Cmpl"]   # pyCmpl.Cmpl is the class
-    monkeypatch.setitem(cmplModule._dataStdinSupport, cmplBinary(), False)
-    m = lpModel(modelFile)
+def test_umlauts(modelFile):
+    """ data, messages and solution are UTF-8, independent of the encoding of the system """
+    model = LP_MODEL + '  first: x["K\u00f6ln"] <= 4;\n'
+    m = lpModel(lambda text, name: _utf8File(modelFile, text, name), I=("K\u00f6ln", "b", "c"), model=model)
     m.solve()
-    assert m.solution.value == 30
+    assert m.solution.value == 24
+    assert m.x["K\u00f6ln"].activity == 4
 
 
-def test_data_stdin_is_detected():
-    assert supportsDataStdin(cmplBinary()) in (True, False)
+def _utf8File(modelFile, text, name):
+    f = modelFile("", name)
+    with open(f, "w", encoding="utf-8") as out:
+        out.write(text)
+    return f
+
+
+def test_data_file(modelFile, workDir):
+    """ setDataFile: relative to the working directory, not to the model """
+    (workDir / "other.cdat").write_text("%I set < 1 2 3 >\n%c[I] < 3 1 2 >\n%b < 20 >\n")
+    m = Cmpl(modelFile(LP_MODEL))
+    m.setDataFile("other.cdat")
+    m.solve()
+    assert m.solution.value == 60
+
+    b = CmplParameter("b")
+    b.setValues(10)
+    m.setParameters(b)
+    with pytest.raises(CmplException):      # two sources for the same data
+        m.solve()
+
+
+def test_missing_data_file(modelFile):
+    m = Cmpl(modelFile(LP_MODEL))
+    with pytest.raises(CmplException):
+        m.setDataFile("missing.cdat")
+    with pytest.raises(CmplException):
+        m.setXlsDataFile("missing.xdat")
+
+
+def test_quadratic_model(modelFile):
+    """ cmpl selects SCIP for quadratic models, without SCIP HiGHS can't solve it """
+    m = Cmpl(modelFile("variables: x: real[0..10]; y: real[0..10];\n"
+                       "objectives: z: x*y -> max;\nconstraints: c: x + y <= 8;\n"))
+    m.solve()
+    if m.solver.upper() != "SCIP":
+        pytest.skip("SCIP is not installed")
+    assert m.solution.value == pytest.approx(16, abs=1e-4)
+    assert m.x.activity == pytest.approx(4, abs=1e-2)
+
+
+# integer program that runs for a long time: market split
+SLOW_MODEL = """%data : I set, J set, a[I,J], d[I]
+variables:
+  x[J]: binary; s[I]: real[0..]; t[I]: real[0..];
+objectives:
+  slack: sum{ i in I: s[i] + t[i] } -> min;
+constraints:
+  { i in I: r[i]: sum{ j in J: a[i,j]*x[j] } + s[i] - t[i] = d[i]; }
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses ps")
+def test_cancel_stops_cmpl_and_solver(modelFile):
+    def children():
+        """ running (not defunct) descendants of this process """
+        table = {}
+        for line in subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,comm="], capture_output=True, text=True).stdout.splitlines():
+            pid, ppid, stat, comm = line.split(None, 3)
+            table.setdefault(ppid, []).append((pid, stat, comm))
+        found, todo = [], [str(os.getpid())]
+        while todo:
+            for pid, stat, comm in table.get(todo.pop(), []):
+                todo.append(pid)
+                if not stat.startswith("Z"):
+                    found.append(comm)
+        return found
+
+    rnd = random.Random(1)
+    values = [[rnd.randrange(100) for _ in range(40)] for _ in range(5)]
+    I, J = CmplSet("I"), CmplSet("J")
+    I.setValues(1, 5)
+    J.setValues(1, 40)
+    a, d = CmplParameter("a", I, J), CmplParameter("d", I)
+    a.setValues(values)
+    d.setValues([sum(row) // 2 for row in values])
+
+    m = Cmpl(modelFile(SLOW_MODEL))
+    m.setSets(I, J)
+    m.setParameters(a, d)
+    m.setOption("-solver highs")
+    m.start()
+    end = time.time() + 15
+    while time.time() < end and not any("highs" in c for c in children()):
+        time.sleep(0.05)
+    assert any("highs" in c for c in children())
+
+    m.cancel()
+    m.join(10)
+    assert not m.is_alive()
+    assert not any("highs" in c or "cmpl" in c for c in children())

@@ -3,23 +3,26 @@
 Python API for [CMPL](http://www.coliop.org): sets and parameters are defined in Python, the model in CMPL;
 pyCmpl starts the solving process and reads the solution(s) back into the application.
 
-pyCmpl is used by the CMPL distribution (`cmplStarter`, CMPL IDE) and by pyLogisticsLab.
-This repository is the single source of pyCmpl for all of them.
+pyCmpl is used by pyLogisticsLab and by the CMPL distribution. This repository is the single source of pyCmpl
+for all of them.
+
+**This is pyCmpl 4 for CMPL 3, in development on the branch `devCmpl3`.** pyLogisticsLab and the CMPL distribution
+use pyCmpl 3.1.0 (tag `v3.1.0`, branch `main`), see [Changes in pyCmpl 4](#changes-in-pycmpl-4).
 
 ## Installation
 
 With CMPL included - a platform wheel (see [Platform wheels](#platform-wheels-with-cmpl)):
 
 ```bash
-pip install pycmpl-2.2.0-py3-none-macosx_15_0_arm64.whl
+pip install pycmpl-4.0.0-py3-none-macosx_15_0_arm64.whl
 pip install pyCmpl --find-links <page with the wheels>      # pip selects the wheel of the platform
 ```
 
 Only the Python sources - CMPL is taken from `CMPLHOME`:
 
 ```bash
-pip install "pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@v3.1.0"
-pip install "pyCmpl[excel] @ git+https://github.com/MikeSteglich/pyCmpl.git@v3.1.0"   # with xlwings for Excel data
+pip install "pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@v3.1.0"      # release for CMPL 2
+pip install "pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@devCmpl3"    # this version for CMPL 3
 ```
 
 For development in several projects at the same time:
@@ -49,8 +52,7 @@ pyCmpl looks for the CMPL binary in this order:
 
 The `cmpl` start script of a CMPL installation is not used, it does not accept the arguments of pyCmpl.
 
-pyCmpl passes the data via stdin (`-data-stdin`, CMPL 2.2). With an older CMPL it writes the data
-to a temporary file.
+pyCmpl passes the data via stdin (`-data-stdin`).
 
 ### Platform wheels with CMPL
 
@@ -72,6 +74,47 @@ python tools\build_wheel.py ..\pyLogisticsLab\cmplDist\binWin          # on Wind
   builds a pure wheel (`py3-none-any`) as before.
 - `linux_*` wheels can't be uploaded to PyPI, that needs `manylinux` (auditwheel).
 
+## Data
+
+There are three sources of data, they can be combined in one model:
+
+| Source | In the model | In Python |
+|---|---|---|
+| sets and parameters of the application | `%data : I set, c[I]` | `m.setSets(I)`, `m.setParameters(c)` |
+| CmplData file | `%data : I set, c[I]` | nothing for `<model>.cdat`, `m.setDataFile("other.cdat")` for another file |
+| Excel file | `%xlsdata : I set, c[I]` | nothing for `<model>.xdat`, `m.setXlsDataFile("other.xdat")` for another file |
+
+- `setDataFile` can't be used together with sets and parameters of the application, both are the data of `%data`
+  without a file name. A file that is named in the model (`%data file.cdat : ...`) is always possible.
+- cmpl reads the Excel file of the CmplXlsData file and writes the solution to it - on all systems and without Excel.
+  The Excel file must not be open in Excel. The values are not available as attributes of the `Cmpl` object, only
+  the solution is.
+- Data, messages and solutions are UTF-8.
+
+## CMPL server
+
+```python
+m.connect("https://cmpl.example.org")   # solve() uses the server
+m.solve()
+m.disconnect()                          # solve() runs locally again
+```
+
+cmpl communicates with the server (option `-url`) and also finds the API key, pyCmpl only passes the URL.
+The option is not yet available in CMPL 3.0.0. `connect` raises a `CmplException` in this case.
+
+## Changes in pyCmpl 4
+
+- CMPL 3 is required.
+- Excel data are read and written by cmpl. xlwings and Microsoft Excel are not needed any more, Linux is supported.
+  The model has to use `%xlsdata` instead of `%data` for these data.
+- `setDataFile` has an effect, it was ignored before.
+- `connect` passes the URL to cmpl. The former CmplServer and CmplGrid (XML-RPC) are not supported any more.
+- Removed from `Cmpl`: `send`, `knock`, `retrieve`, `dump`, `load`, `jobId`, `setRunMode`, `setRefreshTime`,
+  `refreshTime`, `setMaxServerQueuingTime`, `maxServerQueuingTime`, `setMaxServerTries`, `maxServerTries`
+  and the argument `cmplArgs` of the constructor.
+- Removed: `CmplXlsData`, `CmplInstance`, `CmplArgs`, `supportsDataStdin` and the constants of the run modes,
+  of CmplServer and of CmplGrid.
+
 ## Cancelling
 
 `Cmpl.cancel()`, cleanup after errors and interrupts (e.g. Ctrl+C) stop the whole process tree -
@@ -85,7 +128,7 @@ This repository is the only place where pyCmpl is changed. The other copies are 
 |---|---|---|
 | `pyCmpl/` (this repository) | the sources | edited here |
 | pyLogisticsLab | dependency in `requirements.txt` (git tag), also used by its distributions (`dist/`) | new tag in `requirements.txt` |
-| CMPL distribution and CMPL IDE | copy in `pyCmpl/lib3/pyCmpl`, compiled into `cmplStarter` and `cmplServer` | `Cmpl2/dist/buildDist.py` takes a tag (`PYCMPL_DEFAULT`, `--pycmpl`) - never edit the copy by hand |
+| CMPL distribution | copy in `pyCmpl/lib3/pyCmpl`, compiled into `cmplStarter` and `cmplServer` | `Cmpl2/dist/buildDist.py` takes a tag (`PYCMPL_DEFAULT`, `--pycmpl`) - never edit the copy by hand. `cmplStarter` and `cmplServer` need pyCmpl 3, so it stays at `v3.1.0` until they are removed |
 
 The steps below assume this layout of the working copies:
 
@@ -100,12 +143,19 @@ Projekte/
 ### 1. Development
 
 Install this working copy in editable mode in the environment of the project you are testing with,
-e.g. the conda environment `pyLogisticsLab`. Changes are active immediately, without reinstalling,
-even if the project depends on a tag:
+changes are active immediately, without reinstalling, even if the project depends on a tag.
+The conda environment `pyLogisticsLab` uses the working copy of `main` (pyCmpl 3) this way: use another clone
+and another environment for pyCmpl 4.
 
 ```bash
 pip install -e ../pyCmpl
 python -c "import pyCmpl; print(pyCmpl.__version__, pyCmpl.__file__)"   # must show this repository
+```
+
+The tests need a CMPL installation, those for Excel files also `openpyxl`:
+
+```bash
+CMPLHOME=<CMPL installation> python -m pytest
 ```
 
 Test the change in the projects that use pyCmpl, e.g. `tests/pyCmpl/find*.py` in pyLogisticsLab.

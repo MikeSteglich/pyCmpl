@@ -1,111 +1,65 @@
-""" remote mode (connect/send/knock/retrieve) against a fake CmplServer in this process """
+""" connect(url): cmpl solves the model on a CMPL server (option -url) """
 
-import os
-import subprocess
-import threading
-from xmlrpc.server import SimpleXMLRPCServer
+import sys
 
 import pytest
 
-from pyCmpl import (Cmpl, CmplException, CMPLSERVER_OK, CMPLSERVER_ERROR, CMPLSERVER_CLEANED,
-                    PROBLEM_FINISHED, PROBLEM_NOTRUNNING, PROBLEM_CANCELED)
+from pyCmpl import CmplException, supportsUrl
 from pyCmpl.Cmpl import cmplBinary
 
-from conftest import LP_MODEL
 from test_solve import lpModel
 
 pytestmark = pytest.mark.usefixtures("cmplAvailable", "workDir")
 
-DATA = '%I set < 1 2 3 >\n%c[I] < 3 1 2 >\n%b < 10 >\n'
-
-
-class FakeCmplServer:
-    """ answers like a CmplServer, the results come from a local cmpl run """
-
-    def __init__(self, cmsg, csol, failSolutions=False):
-        self.cmsg, self.csol, self.failSolutions = cmsg, csol, failSolutions
-        self.calls, self.instance, self.sent = [], None, False
-
-    def getJobId(self, name, solver, compatibility):
-        self.calls.append("getJobId")
-        return [CMPLSERVER_OK, "", "job-1"]
-
-    def send(self, instance):
-        self.calls.append("send")
-        self.instance, self.sent = instance, True
-        return [CMPLSERVER_OK, "", ""]
-
-    def knock(self, jobId):
-        self.calls.append("knock")
-        return [PROBLEM_FINISHED if self.sent else PROBLEM_NOTRUNNING, "", ""]
-
-    def getCmplMessages(self, jobId):
-        self.calls.append("getCmplMessages")
-        return [PROBLEM_FINISHED, "", self.cmsg]
-
-    def getSolutions(self, jobId):
-        self.calls.append("getSolutions")
-        if self.failSolutions:
-            return [CMPLSERVER_ERROR, "solution file is lost", ""]
-        return [PROBLEM_FINISHED, "", self.csol]
-
-    def cancel(self, jobId):
-        self.calls.append("cancel")
-        return [PROBLEM_CANCELED, "", ""]
-
-    def removeProblem(self, jobId):
-        self.calls.append("removeProblem")
-        return [CMPLSERVER_CLEANED, "", ""]
+URL = "http://127.0.0.1:1/"
+cmplModule = sys.modules["pyCmpl.Cmpl"]   # pyCmpl.Cmpl is the class
 
 
 @pytest.fixture
-def server(modelFile, tmp_path):
-    """ starts the fake server, returns (url, server object factory) """
-    model = modelFile(LP_MODEL)
-    dataFile = os.path.splitext(model)[0] + ".cdat"     # a file - works also with CMPL without -data-stdin
-    with open(dataFile, "w") as f:
-        f.write(DATA)
-    try:
-        subprocess.run([cmplBinary(), model, "-solution", str(tmp_path / "r.csol"),
-                        "-cmsg", str(tmp_path / "r.cmsg"), "-silent-start"],
-                       stdout=subprocess.DEVNULL, check=True)
-    finally:
-        os.remove(dataFile)
-    cmsg, csol = (tmp_path / "r.cmsg").read_text(), (tmp_path / "r.csol").read_text()
+def popenCalls(monkeypatch):
+    """ command lines of the started processes """
+    calls = []
+    popen = cmplModule.subprocess.Popen
 
-    servers = []
-
-    def start(**kw):
-        fake = FakeCmplServer(cmsg, csol, **kw)
-        srv = SimpleXMLRPCServer(("127.0.0.1", 0), logRequests=False, allow_none=True)
-        srv.register_instance(fake)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        servers.append(srv)
-        return "http://127.0.0.1:%d" % srv.server_address[1], fake
-
-    yield start
-    for srv in servers:
-        srv.shutdown()
-        srv.server_close()      # later calls (e.g. cleanup in __del__) are refused instead of hanging
+    def record(cmd, *args, **kw):
+        calls.append(cmd)
+        return popen(cmd, *args, **kw)
+    monkeypatch.setattr(cmplModule.subprocess, "Popen", record)
+    return calls
 
 
-def test_remote_solve(modelFile, server):
-    url, fake = server()
+def test_cmpl_without_url(modelFile, monkeypatch):
+    """ no silent local run, if cmpl does not know -url """
+    monkeypatch.setitem(cmplModule._urlSupport, cmplBinary(), False)
     m = lpModel(modelFile)
-    m.setRefreshTime(0.01)
-    m.connect(url)
-    m.solve()
-
-    assert m.solution.value == 30 and m.x[1].activity == 10
-    assert "%c[I]" in fake.instance and "cap:" in fake.instance
-    assert fake.calls[0] == "getJobId" and "send" in fake.calls and fake.calls[-1] == "removeProblem"
-
-
-def test_remote_solution_error(modelFile, server):
-    url, fake = server(failSolutions=True)
-    m = lpModel(modelFile)
-    m.setRefreshTime(0.01)
-    m.connect(url)
     with pytest.raises(CmplException) as e:
+        m.connect(URL)
+    assert "-url" in e.value.msg
+    m.solve()
+    assert m.solution.value == 30
+
+
+def test_url_is_passed_to_cmpl(modelFile, monkeypatch, popenCalls):
+    monkeypatch.setitem(cmplModule._urlSupport, cmplBinary(), True)
+    m = lpModel(modelFile)
+    m.connect(URL)
+    try:
         m.solve()
-    assert "solution file is lost" in e.value.msg
+    except CmplException:
+        pass    # there is no server
+    assert popenCalls[-1][popenCalls[-1].index("-url") + 1] == URL
+
+    m.disconnect()
+    m.solve()
+    assert "-url" not in popenCalls[-1]
+    assert m.solution.value == 30
+
+
+@pytest.mark.parametrize("url", ["", " ", None])
+def test_invalid_url(modelFile, url):
+    with pytest.raises(CmplException):
+        lpModel(modelFile).connect(url)
+
+
+def test_url_support_is_detected():
+    assert supportsUrl(cmplBinary()) in (True, False)

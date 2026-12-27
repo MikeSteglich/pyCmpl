@@ -31,6 +31,7 @@ import os
 import re
 
 from .CmplException import *
+from .CmplTools import readTextFile
 
 # CMPL writes the names of variables and constraints unescaped (e.g. x[a&b]) - the file is read
 # line by line and tolerant instead of with an XML parser
@@ -263,8 +264,7 @@ class CmplSolutions(object):
             if not os.path.isfile(self.__solutionFile):
                 raise CmplException("No solution found")
             try:
-                with open(self.__solutionFile, "r") as f:
-                    solStr = f.read()
+                solStr = readTextFile(self.__solutionFile)
             except IOError:
                 raise CmplException("IO error for " + source)
 

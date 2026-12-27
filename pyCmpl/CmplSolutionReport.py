@@ -104,7 +104,7 @@ class CmplSolutionReport(object):
 
             if fileName != None:
                 try:
-                    f = open(fileName, 'w')
+                    f = open(fileName, 'w', encoding="utf-8")
                     f.write(repStr.getvalue())
                     f.close()
                 except IOError as e:
@@ -122,7 +122,7 @@ class CmplSolutionReport(object):
         if self.__solutions.nrOfSolutions > 0:
 
             try:
-                f = open(solFileName, 'w')
+                f = open(solFileName, 'w', encoding="utf-8")
                 f.write("CMPL csv export\n")
                 f.write("\n")
                 f.write("%s;%s\n" % ("Problem", problemName))
@@ -181,7 +181,7 @@ class CmplSolutionReport(object):
             content = re.sub(r"<instanceName>[^<]*</instanceName>",
                              lambda m: "<instanceName>" + escape(problemName) + "</instanceName>", content, count=1)
             try:
-                with open(solFileName, 'w') as f:
+                with open(solFileName, 'w', encoding="utf-8") as f:
                     f.write(content)
             except IOError as e:
                 raise CmplException("IO error for file " + solFileName + ": " + e.strerror)

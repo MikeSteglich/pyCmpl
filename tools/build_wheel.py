@@ -130,13 +130,13 @@ def copyRuntime(cmplDir, target):
 
 
 def checkDataStdin(exe):
-    """ pyCmpl passes the data via stdin (-data-stdin), older CMPL versions read a data file """
+    """ pyCmpl passes the data via stdin (-data-stdin), older CMPL versions can't read it """
     try:
         res = subprocess.run([exe, "-h"], capture_output=True)
     except OSError:
         return  # binary of another platform
     if b"-data-stdin" not in res.stdout + res.stderr:
-        warn("this CMPL does not support -data-stdin - pyCmpl writes the data to a file")
+        fail("this CMPL does not support -data-stdin - pyCmpl needs CMPL 3")
 
 
 def checkWheel(whl, binDir):

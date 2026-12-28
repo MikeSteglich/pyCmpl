@@ -98,11 +98,11 @@ def test_server_solve(modelFile, serverUrl, popenCalls):
 
 
 def serverFile(home, monkeypatch, text):
-    """ own ~/.cmpl/servers for the test """
+    """ own ~/.cmpl3/servers for the test """
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    (home / ".cmpl").mkdir()
-    f = home / ".cmpl" / "servers"
+    (home / ".cmpl3").mkdir()
+    f = home / ".cmpl3" / "servers"
     f.write_text(text)
     f.chmod(0o600)
 

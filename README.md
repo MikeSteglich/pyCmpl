@@ -103,7 +103,7 @@ m.disconnect()                          # solve() runs locally again
 cmpl communicates with the server (options `-onServer` and `-url`), pyCmpl only passes the URL. `connect` raises a
 `CmplException` if the installed cmpl does not have the option.
 
-cmpl takes the API key from the environment variable `CMPL_API_KEY` or from `~/.cmpl/servers`, where
+cmpl takes the API key from the environment variable `CMPL_API_KEY` or from `~/.cmpl3/servers`, where
 `cmpl -url <server> -save-key` stores it once per server. The first stored server is the default server,
 `cmpl -url <server> -default-server` changes it. The key is not an argument of pyCmpl, so that it does not end up
 in scripts.

@@ -215,6 +215,10 @@ class Cmpl(threading.Thread):
     def cmplMessages(self):
         return self.__status.cmplMessageList if self.__status else []
 
+    def __checkSolved(self):
+        if self.__solutions is None or self.__solReport is None:
+            raise CmplException("No Solution found so far")
+
     def __solutionInfo(self, attr, msg="No Solution found so far"):
         if self.__solutions is None:
             raise CmplException(msg)
@@ -375,26 +379,28 @@ class Cmpl(threading.Thread):
         self.__debug = mode
 
     def getVarByName(self, name, solNr=0):
+        self.__checkSolved()
         if solNr < 0 or solNr > self.__solutions.nrOfSolutions - 1:
             raise CmplException("Solution with index " + str(solNr) + " doesn't exist.")
         s = self.__solByNr(solNr)
         return self.__getElementByName(name, s.variables)
 
     def getConByName(self, name, solNr=0):
+        self.__checkSolved()
         if solNr < 0 or solNr > self.__solutions.nrOfSolutions - 1:
             raise CmplException("Solution with index " + str(solNr) + " doesn't exist.")
         s = self.__solByNr(solNr)
         return self.__getElementByName(name, s.constraints)
 
     def varByName(self, solNr=0):
-        if self.__solutions.nrOfSolutions >0:
+        if self.__solutions is not None and self.__solutions.nrOfSolutions >0:
             if solNr < 0 or solNr > self.__solutions.nrOfSolutions - 1:
                 raise CmplException("Solution with index " + str(solNr) + " doesn't exist.")
             s = self.__solByNr(solNr)
             self.__elementByName(s.variables)
 
     def conByName(self, solNr=0):
-        if self.__solutions.nrOfSolutions >0:
+        if self.__solutions is not None and self.__solutions.nrOfSolutions >0:
             if solNr < 0 or solNr > self.__solutions.nrOfSolutions - 1:
                 raise CmplException("Solution with index " + str(solNr) + " doesn't exist.")
             s = self.__solByNr(solNr)
@@ -466,6 +472,7 @@ class Cmpl(threading.Thread):
         self.__cleanUp()
 
     def saveSolution(self, solFileName=None):
+        self.__checkSolved()
         if self.__solutions.nrOfSolutions > 0:
 
             if solFileName == None:
@@ -477,6 +484,7 @@ class Cmpl(threading.Thread):
             self.__handleOutput("CMPL: Solution has been written to cmplSolution file: " + solFile)
 
     def saveSolutionAscii(self, solFileName=None):
+        self.__checkSolved()
         if self.__solutions.nrOfSolutions > 0:
             if solFileName == None:
                 solFile = self.__baseName + ".sol"
@@ -488,6 +496,7 @@ class Cmpl(threading.Thread):
             raise CmplException("No Solution found so far")
 
     def saveSolutionCsv(self, solFileName=None):
+        self.__checkSolved()
         if self.__solutions.nrOfSolutions > 0:
             if solFileName == None:
                 solFile = self.__baseName + ".csv"
@@ -499,6 +508,7 @@ class Cmpl(threading.Thread):
             raise CmplException("No Solution found so far")
 
     def solutionReport(self, fileName=None):
+        self.__checkSolved()
         self.__solReport.solutionReport(os.path.basename(self.__cmplFile), fileName)
 
     def saveCmplMessageFile(self, msgFileName=None):
@@ -506,6 +516,8 @@ class Cmpl(threading.Thread):
             fName = self.__baseName + ".messages.json"
         else:
             fName = msgFileName
+        if self.__status is None:
+            raise CmplException("The model isn't solved yet.")
         self.__handleOutput("CMPL: Writing CmplMessages to file: " + fName)
         self.__status.writeCmplMessages(fName)
 

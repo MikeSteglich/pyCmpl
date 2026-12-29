@@ -39,7 +39,7 @@ SOLVER_FAILED = 5
 
 CMPL_STATUS_TXT = { CMPL_UNKNOWN    : "CMPL_UNKNOWN" , \
                     CMPL_OK         : "CMPL_OK", \
-                    CMPL_WARNINGS   : "CMPL_WARNINGS ", \
+                    CMPL_WARNINGS   : "CMPL_WARNINGS", \
                     CMPL_FAILED     : "CMPL_FAILED", \
                     SOLVER_OK       : "SOLVER_OK", \
                     SOLVER_FAILED   : "SOLVER_FAILED"

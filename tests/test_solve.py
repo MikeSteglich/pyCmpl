@@ -54,6 +54,15 @@ def test_status_before_solve(modelFile):
     assert m.solverStatus == SOLVER_FAILED
 
 
+def test_no_solution_before_solve(modelFile):
+    m = lpModel(modelFile)
+    for method, args in ((m.getVarByName, ["x"]), (m.getConByName, ["cap"]), (m.solutionReport, []), (m.saveSolution, []),
+                         (m.saveSolutionAscii, []), (m.saveSolutionCsv, []), (m.saveCmplMessageFile, [])):
+        with pytest.raises(CmplException):
+            method(*args)
+    m.varByName()
+
+
 def test_repeated_solve(modelFile):
     m = lpModel(modelFile)
     m.solve()

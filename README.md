@@ -5,11 +5,11 @@ pyCmpl starts the solving process and reads the solution(s) back into the applic
 
 The [manual](doc/manual/README.md) describes how to use pyCmpl. This file is about installation, development and releases.
 
-pyCmpl is used by pyLogisticsLab and by the CMPL distribution. This repository is the single source of pyCmpl
-for all of them.
+pyCmpl is a package of its own beside CMPL and Cmpl Studio, and it is used by pyLogisticsLab. This repository is the
+single source of pyCmpl.
 
-**This is pyCmpl 4 for CMPL 3, in development on the branch `devCmpl3`.** pyLogisticsLab and the CMPL distribution
-use pyCmpl 3.1.0 (tag `v3.1.0`, branch `main`), see [Changes in pyCmpl 4](#changes-in-pycmpl-4).
+**This is pyCmpl 4 for CMPL 3, in development on the branch `devCmpl3`.** pyLogisticsLab
+uses pyCmpl 3.1.0 (tag `v3.1.0`, branch `main`), see [Changes in pyCmpl 4](#changes-in-pycmpl-4).
 
 ## Installation
 
@@ -17,7 +17,7 @@ With CMPL included - a platform wheel (see [Platform wheels](#platform-wheels-wi
 
 ```bash
 pip install pycmpl-4.0.0-py3-none-macosx_15_0_arm64.whl
-pip install pyCmpl --find-links <page with the wheels>      # pip selects the wheel of the platform
+pip install pyCmpl --no-index --find-links <page or folder with the wheels>      # pip selects the wheel of the platform
 ```
 
 Only the Python sources - CMPL is taken from `CMPLHOME`:
@@ -58,10 +58,13 @@ pyCmpl passes the data via stdin (`-data-stdin`).
 
 ### Platform wheels with CMPL
 
-`tools/build_wheel.py` copies a flat CMPL runtime into the package and builds a wheel for one platform
-(`py3-none-<platform>`). It runs on the platform of the wheel:
+The wheels for a release are built and tested together with CMPL by `Cmpl2/dist/buildDist.py --wheel`, on GitHub by the
+workflow "Desktop builds" of CmplIde. It calls `tools/build_wheel.py`, which copies CMPL into the package and builds a
+wheel for one platform (`py3-none-<platform>`). CMPL is an unpacked CMPL package or a flat CMPL runtime. The script runs
+on the platform of the wheel:
 
 ```bash
+python tools/build_wheel.py ../Cmpl                                     # -> dist/pycmpl-...-manylinux_*_x86_64.whl
 python tools/build_wheel.py ../pyLogisticsLab/cmplDist/binMac          # -> dist/pycmpl-...-macosx_*_arm64.whl
 python tools\build_wheel.py ..\pyLogisticsLab\cmplDist\binWin          # on Windows -> win_amd64
 ```
@@ -74,7 +77,7 @@ python tools\build_wheel.py ..\pyLogisticsLab\cmplDist\binWin          # on Wind
 - The license of CMPL (GPLv3) is added as `LICENSE-CMPL` (from the CMPL directory or `../CMPL2/LICENSE`).
 - `pyCmpl/binMac` etc. exist only while the wheel is built; without them `pip install`
   builds a pure wheel (`py3-none-any`) as before.
-- `linux_*` wheels can't be uploaded to PyPI, that needs `manylinux` (auditwheel).
+- On Linux the tag names the oldest version of glibc with which the binaries work, e.g. `manylinux_2_35_x86_64`.
 
 ## Data
 
@@ -144,7 +147,7 @@ This repository is the only place where pyCmpl is changed. The other copies are 
 |---|---|---|
 | `pyCmpl/` (this repository) | the sources | edited here |
 | pyLogisticsLab | dependency in `requirements.txt` (git tag), also used by its distributions (`dist/`) | new tag in `requirements.txt` |
-| CMPL distribution | copy in `pyCmpl/lib3/pyCmpl` | `Cmpl2/dist/buildDist.py` takes a tag or branch (`PYCMPL_DEFAULT`, `--pycmpl`) - never edit the copy by hand |
+| wheels with CMPL | built from a tag or branch | `Cmpl2/dist/buildDist.py --wheel` (`PYCMPL_DEFAULT`, `--pycmpl`) |
 
 The steps below assume this layout of the working copies:
 
@@ -152,7 +155,7 @@ The steps below assume this layout of the working copies:
 Projekte/
   pyCmpl/            this repository
   pyLogisticsLab/
-  Cmpl2/             CMPL, build of the CMPL distribution and the CMPL IDE (dist/buildDist.py)
+  Cmpl2/             CMPL, build of the packages and wheels (dist/buildDist.py)
   CmplIde/
 ```
 
@@ -188,8 +191,8 @@ Test the change in the projects that use pyCmpl, e.g. `tests/pyCmpl/find*.py` in
    git tag -a v3.0.1 -m "pyCmpl 3.0.1"
    git push && git push origin v3.0.1
    ```
-4. Build the platform wheels (`tools/build_wheel.py`, on macOS and Windows) and publish them,
-   e.g. as assets of the GitHub release - with `--find-links` pip selects the right one.
+4. Set the new tag as `PYCMPL_DEFAULT` in `Cmpl2/dist/buildDist.py`, build the platform wheels and publish them, e.g. as
+   assets of the GitHub release - with `--find-links` pip selects the right one.
 
 ### 3. Update the projects
 
@@ -197,12 +200,10 @@ Test the change in the projects that use pyCmpl, e.g. `tests/pyCmpl/find*.py` in
   (`pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@v3.0.1`) and commit it.
   With the editable install from step 1 nothing has to be reinstalled locally;
   other machines and the server run `pip install -r requirements.txt`.
-- **CMPL distribution** (in Cmpl2): set the new tag as `PYCMPL_DEFAULT` in `dist/buildDist.py`,
-  commit it and build the distribution again - the tag is cloned, copied to `pyCmpl/lib3/pyCmpl`
-  (with `PYCMPL_VERSION`):
+- **Wheels with CMPL** (in Cmpl2): with `PYCMPL_DEFAULT`, or with a working copy, e.g. before a release:
   ```bash
-  python3 dist/buildDist.py                        # with PYCMPL_DEFAULT
-  python3 dist/buildDist.py --pycmpl ../pyCmpl     # the working copy instead of a tag, e.g. before a release
+  python3 dist/buildDist.py --no-ide --wheel
+  python3 dist/buildDist.py --no-ide --wheel --pycmpl ../pyCmpl
   ```
 
 ## Versions

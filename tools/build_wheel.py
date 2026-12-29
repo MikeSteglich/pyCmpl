@@ -2,12 +2,13 @@
 
     python tools/build_wheel.py <cmpl-dir> [--plat-name TAG] [--cmpl-license FILE] [--out DIR]
 
-<cmpl-dir> is a flat CMPL runtime - the layout of binMac/binWin/binLinux:
+<cmpl-dir> is a CMPL installation (the unpacked CMPL package with bin/cmpl, bin/cmpl.opt, Thirdparty/...) or
+a flat CMPL runtime - the layout of binMac/binWin/binLinux:
 
     cmpl (cmpl.exe), cmpl.opt, modules.opt, solversel.opt, cmplstd.cmpl
     Thirdparty/Highs/highs, ...    solver paths in cmpl.opt relative to cmpl (e.g. HIGHS Thirdparty/Highs/highs)
 
-Only the runtime files are copied - the Thirdparty directories of the solvers in cmpl.opt,
+The wheel always has the flat layout. Only the runtime files are copied - the Thirdparty directories of the solvers in cmpl.opt,
 no IDE or Qt files. The platform tag is derived from the binaries (macOS: architecture and
 deployment target), --plat-name overrides it.
 """
@@ -47,9 +48,15 @@ def binDirOf(cmplDir, platName):
         if platName.startswith("win"):
             return "binWin"
         return "binLinux"
-    if os.path.isfile(os.path.join(cmplDir, "cmpl.exe")):
+    if os.path.isfile(os.path.join(runtimeDir(cmplDir), "cmpl.exe")):
         return "binWin"
     return {"Darwin": "binMac", "Linux": "binLinux"}.get(platform.system()) or fail("unknown platform")
+
+
+def runtimeDir(cmplDir):
+    """ directory of cmpl and its *.opt files: bin in a CMPL installation, else cmplDir """
+    d = os.path.join(cmplDir, "bin")
+    return d if os.path.isfile(os.path.join(d, "cmpl.opt")) else cmplDir
 
 
 def solverPaths(cmplDir):
@@ -91,21 +98,41 @@ def macPlatName(files):
     return "macosx_%s_%s" % (version, arch)
 
 
+def linuxPlatName(files):
+    """ platform tag from the ELF files: the newest version of glibc they need """
+    glibc = (2, 17)
+    for f in files:
+        with open(f, "rb") as b:
+            data = b.read()
+        if data[:4] == b"\x7fELF":
+            glibc = max([glibc] + [(int(a), int(b)) for a, b in re.findall(rb"GLIBC_(\d+)\.(\d+)", data)])
+    return "manylinux_%d_%d_%s" % (glibc + (platform.machine(),))
+
+
 def copyRuntime(cmplDir, target):
-    exe = "cmpl.exe" if os.path.isfile(os.path.join(cmplDir, "cmpl.exe")) else "cmpl"
+    binDir = runtimeDir(cmplDir)
+    exe = "cmpl.exe" if os.path.isfile(os.path.join(binDir, "cmpl.exe")) else "cmpl"
     for f in (exe, "cmpl.opt", "modules.opt"):
-        if not os.path.isfile(os.path.join(cmplDir, f)):
-            fail(f + " not found in " + cmplDir)
+        if not os.path.isfile(os.path.join(binDir, f)):
+            fail(f + " not found in " + binDir)
 
     os.makedirs(target)
-    for f in os.listdir(cmplDir):
-        src = os.path.join(cmplDir, f)
+    for f in os.listdir(binDir):
+        src = os.path.join(binDir, f)
         if os.path.isfile(src) and (f in RUNTIME_FILES or any(fnmatch.fnmatch(f, p) for p in RUNTIME_PATTERNS)):
             shutil.copy2(src, target)
 
+    # in an installation the solver paths start with ../, relative to bin
+    if binDir != cmplDir:
+        opt = os.path.join(target, "cmpl.opt")
+        with open(opt) as f:
+            text = f.read()
+        with open(opt, "w") as f:
+            f.write(re.sub(r"\.\.([\\/]Thirdparty[\\/])", lambda m: m[1][1:], text))
+
     # Thirdparty directories of the solvers in cmpl.opt
     solvers = []
-    for name, path in solverPaths(cmplDir):
+    for name, path in solverPaths(target):
         parts = re.split(r"[\\/]", path)
         if len(parts) >= 2 and parts[0] == "Thirdparty":
             src = os.path.join(cmplDir, parts[0], parts[1])
@@ -120,7 +147,7 @@ def copyRuntime(cmplDir, target):
 
     # executables must stay executable, even if the source has lost the bit
     if exe == "cmpl":
-        executables = ["cmpl", "gurobiCmpl"] + [path for _, path in solverPaths(cmplDir)]
+        executables = ["cmpl", "gurobiCmpl"] + [path for _, path in solverPaths(target)]
         for f in executables:
             f = os.path.join(target, *re.split(r"[\\/]", f))
             if os.path.isfile(f):
@@ -158,7 +185,7 @@ def cleanBuild():
 
 def main():
     ap = argparse.ArgumentParser(description="builds a platform wheel of pyCmpl with a bundled CMPL")
-    ap.add_argument("cmplDir", help="flat CMPL runtime (cmpl, *.opt, Thirdparty/...)")
+    ap.add_argument("cmplDir", help="CMPL installation (bin/cmpl, ...) or flat CMPL runtime (cmpl, *.opt, Thirdparty/...)")
     ap.add_argument("--plat-name", help="platform tag, e.g. macosx_11_0_arm64, win_amd64 (default: from the binaries)")
     ap.add_argument("--cmpl-license", help="license of CMPL (default: LICENSE in cmplDir or ../CMPL2/LICENSE)")
     ap.add_argument("--out", default=os.path.join(REPO, "dist"), help="output directory (default: dist)")
@@ -194,8 +221,7 @@ def main():
             elif binDir == "binWin":
                 platName = "win_amd64"
             else:
-                platName = "linux_" + platform.machine()
-                warn("a linux_* wheel can't be uploaded to PyPI (manylinux needs auditwheel)")
+                platName = linuxPlatName([os.path.join(dp, f) for dp, _, fs in os.walk(target) for f in fs])
 
         checkDataStdin(exe)
 

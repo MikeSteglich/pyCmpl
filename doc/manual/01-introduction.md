@@ -16,13 +16,15 @@ pyCMPL needs Python 3.8 or later. No other Python packages are required.
 
 There are two ways to install it:
 
-- **With CMPL included:** The packages for macOS, Windows and Linux contain CMPL and the solvers. Nothing else has to be installed.
+- **With CMPL included:** The packages (wheels) for macOS, Windows and Linux contain CMPL, HiGHS and SCIP. Nothing else has to be installed. `pip` selects the package for your system:
 
   ```bash
-  pip install pyCmpl --find-links <folder or page with the packages>
+  pip install pyCmpl --no-index --find-links <folder or page with the packages>
   ```
 
-- **Without CMPL:** Only the Python sources are installed. CMPL is taken from an existing CMPL installation.
+  `--no-index` makes sure that the package is only taken from there.
+
+- **Without CMPL:** Only the Python sources are installed. CMPL is taken from an existing CMPL installation, the unpacked [CMPL package for the command line](https://github.com/MikeSteglich/Cmpl2/blob/DevCmpl3/doc/manual/01-introduction.md#installation).
 
   ```bash
   pip install "pyCmpl @ git+https://github.com/MikeSteglich/pyCmpl.git@devCmpl3"

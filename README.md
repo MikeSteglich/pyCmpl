@@ -3,6 +3,8 @@
 Python API for [CMPL](http://www.coliop.org): sets and parameters are defined in Python, the model in CMPL;
 pyCmpl starts the solving process and reads the solution(s) back into the application.
 
+The [manual](doc/manual/README.md) describes how to use pyCmpl. This file is about installation, development and releases.
+
 pyCmpl is used by pyLogisticsLab and by the CMPL distribution. This repository is the single source of pyCmpl
 for all of them.
 

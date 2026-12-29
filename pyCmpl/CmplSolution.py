@@ -26,19 +26,14 @@
  #
  #**********************************************************************
 
-import html
 import os
-import re
 
 from .CmplException import *
-from .CmplTools import readTextFile
+from .CmplTools import readTextFile, readJsonDocument
 
-# CMPL writes the names of variables and constraints unescaped (e.g. x[a&b]) - the file is read
-# line by line and tolerant instead of with an XML parser
-_ELEMENT = re.compile(r'<(variable|constraint) idx="([^"]*)" name="([^"]*)" type="([^"]*)" activity="([^"]*)" '
-                      r'lowerBound="([^"]*)" upperBound="([^"]*)" marginal="([^"]*)"')
-_SOLUTION = re.compile(r'<solution idx="([^"]*)" status="([^"]*)" value="([^"]*)"')
-_GENERAL = re.compile(r"<(\w+)>([^<]*)</\1>")
+
+def _number(value, missing):
+    return float(missing if value is None else value)
 
 
 class CmplSolElement(object):
@@ -47,6 +42,8 @@ class CmplSolElement(object):
     def __init__(self):
         self.__idx = 0
         self.__name = ""
+        self.__symbol = ""
+        self.__index = ()
         self.__type = ""
         self.__activity = 0
         self.__lowerBound = 0
@@ -66,6 +63,22 @@ class CmplSolElement(object):
 
     def setName(self, name):
         self.__name = name
+
+    @property
+    def symbol(self):
+        """ name without the index """
+        return self.__symbol
+
+    def setSymbol(self, symbol):
+        self.__symbol = symbol
+
+    @property
+    def index(self):
+        """ elements of the index, an empty tuple without index """
+        return self.__index
+
+    def setIndex(self, index):
+        self.__index = tuple(index)
 
     @property
     def type(self):
@@ -152,19 +165,6 @@ class CmplSolution(object):
 class CmplSolutions(object):
     """ all solutions of a CMPL run (CmplSolution file or string) """
 
-    # entries of <general>: tag -> (attribute, conversion)
-    _GENERAL_ENTRIES = {
-        "nrOfVariables": ("nrOfVariables", int),
-        "nrOfConstraints": ("nrOfConstraints", int),
-        "objectiveName": ("objectiveName", str),
-        "objectiveSense": ("objectiveSense", str),
-        "nrOfSolutions": ("nrOfSolutions", int),
-        "solverName": ("solverName", str),
-        "solverMsg": ("solverMsg", str),
-        "variablesDisplayOptions": ("varDisplayOptions", str),
-        "constraintsDisplayOptions": ("conDisplayOptions", str),
-    }
-
     def __init__(self, solFile=None):
         self._nrOfVariables = 0
         self._nrOfConstraints = 0
@@ -238,20 +238,22 @@ class CmplSolutions(object):
     def isIntegerProgram(self):
         return self.__isIntegerProgram
 
-    def __element(self, m):
+    def __element(self, idx, e, isVariable):
         x = CmplSolElement()
-        x.setIdx(int(m.group(2)))
-        name = m.group(3)
-        x.setName(html.unescape(name) if "&" in name else name)
-        x.setType(m.group(4))
-        activity = float(m.group(5))
-        if m.group(1) == "variable" and x.type in ("I", "B"):
+        x.setIdx(idx)
+        x.setName(e["name"])
+        x.setSymbol(e.get("symbol") or e["name"])
+        x.setIndex(e.get("index") or ())
+        x.setType(e["type"])
+        activity = float(e["activity"])
+        if isVariable and x.type in ("I", "B"):
             self.__isIntegerProgram = True
             activity = int(round(activity))
         x.setActivity(activity)
-        x.setLowerBound(float(m.group(6)))
-        x.setUpperBound(float(m.group(7)))
-        x.setMarginal(float("NaN") if m.group(8) in ("NaN", "-") else float(m.group(8)))
+        # null: there is no bound or no marginal
+        x.setLowerBound(_number(e["lowerBound"], "-inf"))
+        x.setUpperBound(_number(e["upperBound"], "inf"))
+        x.setMarginal(_number(e["marginal"], "nan"))
         return x
 
     def readSolution(self, solStr=None):
@@ -268,39 +270,30 @@ class CmplSolutions(object):
             except IOError:
                 raise CmplException("IO error for " + source)
 
-        lines = solStr.splitlines()
-        if len(lines) < 2 or "<?xml version" not in lines[0]:
-            raise CmplException(source + " - is not a XML file!")
-        if "<CmplSolutions" not in lines[1]:
-            raise CmplException("Cant't read " + source + " - wrong file type!")
+        doc = readJsonDocument(solStr, "CmplSolution", source)
+        try:
+            self._nrOfVariables = doc["model"]["variables"]
+            self._nrOfConstraints = doc["model"]["constraints"]
+            self._objectiveName = doc["objective"]["name"]
+            self._objectiveSense = doc["objective"]["sense"]
+            self._solverName = doc["solver"]["name"]
+            self._solverMsg = doc["solver"]["message"]
+            self._varDisplayOptions = doc["display"]["variables"]
+            self._conDisplayOptions = doc["display"]["constraints"]
+            self._nrOfSolutions = len(doc["solutions"])
 
-        self.__solFileContent = solStr
-        self.__solList = []
-        inGeneral = False
-        s = None
-
-        for line in lines[2:]:
-            if s is not None:
-                m = _ELEMENT.search(line)
-                if m:
-                    (s.setVar if m.group(1) == "variable" else s.setCon)(self.__element(m))
-                elif "</solution>" in line:
-                    self.__solList.append(s)
-                    s = None
-            elif inGeneral:
-                if "</general>" in line:
-                    inGeneral = False
-                else:
-                    m = _GENERAL.search(line)
-                    if m and m.group(1) in self._GENERAL_ENTRIES:
-                        attr, conv = self._GENERAL_ENTRIES[m.group(1)]
-                        setattr(self, "_" + attr, conv(html.unescape(m.group(2))))
-            elif "<general>" in line:
-                inGeneral = True
-            else:
-                m = _SOLUTION.search(line)
-                if m:
-                    s = CmplSolution()
-                    s.setIdx(int(m.group(1)))
-                    s.setStatus(m.group(2))
-                    s.setValue(float(m.group(3)))
+            self.__solFileContent = solStr
+            self.__isIntegerProgram = False
+            self.__solList = []
+            for nr, sol in enumerate(doc["solutions"]):
+                s = CmplSolution()
+                s.setIdx(nr)
+                s.setStatus(sol.get("solverStatus") or sol["status"])
+                s.setValue(_number(sol["objectiveValue"], "nan"))
+                for i, e in enumerate(sol["variables"]):
+                    s.setVar(self.__element(i, e, True))
+                for i, e in enumerate(sol["constraints"]):
+                    s.setCon(self.__element(i, e, False))
+                self.__solList.append(s)
+        except (KeyError, TypeError) as e:
+            raise CmplException("Can't read " + source + " - incomplete: " + str(e))

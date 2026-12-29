@@ -1,51 +1,50 @@
 """ CmplMessages, CmplSolutions and the package namespace - no CMPL binary needed """
 
+import json
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 
 import pytest
 
 from pyCmpl import CmplMessages, CmplSolutions, CmplException, CMPL_FAILED
 
-MSG = """<?xml version="1.0" encoding="UTF-8"?>
-<CmplMessages version="1.2">
-\t<general>
-\t\t<generalStatus>error</generalStatus>
-\t\t<instanceName>/a/b/model.cmpl</instanceName>
-\t\t<message>cmpl finished with errors</message>
-\t\t<cmplVersion>2.1.0</cmplVersion>
-\t</general>
-\t<messages numberOfMessages="1">
-\t\t<message type="error" module="compile" location="model.cmpl:4.38" description="symbol &apos;y&apos; &lt;is&gt; not &quot;defined&quot; &amp; more"/>
-\t</messages>
-</CmplMessages>
+MSG = """{
+  "format": "CmplMessages",
+  "formatVersion": 2,
+  "cmplVersion": "3.0.0",
+  "model": "model.cmpl",
+  "status": "error",
+  "messages": [
+    {"type": "error", "module": "compile", "text": "symbol 'y' <is> not \\"defined\\" & more",
+     "location": {"file": "model.cmpl", "line": 4, "column": 38}, "locationText": "/a/b/model.cmpl:4.38",
+     "related": [{"text": "\u00f6", "location": null, "locationText": ""}]}
+  ]
+}
 """
 
-SOL = """<?xml version="1.0" encoding="UTF-8"?>
-<CmplSolutions version="1.0">
-   <general>
-       <instanceName>model.cmpl</instanceName>
-       <nrOfVariables>2</nrOfVariables>
-       <nrOfConstraints>1</nrOfConstraints>
-       <objectiveName>profit</objectiveName>
-       <objectiveSense>max</objectiveSense>
-       <nrOfSolutions>1</nrOfSolutions>
-       <solverName>HIGHS</solverName>
-       <solverMsg>normal</solverMsg>
-       <variablesDisplayOptions>(all)</variablesDisplayOptions>
-       <constraintsDisplayOptions>(all)</constraintsDisplayOptions>
-   </general>
-   <solution idx="0" status="INTEGER OPTIMAL" value="6.5">
-       <variables>
-           <variable idx="0" name="x[1,p]" type="I" activity="3.0" lowerBound="0" upperBound="inf" marginal="NaN"/>
-           <variable idx="1" name="y" type="C" activity="0.5" lowerBound="-inf" upperBound="1" marginal="-"/>
-       </variables>
-       <linearConstraints>
-           <constraint idx="0" name="cap" type="L" activity="3.5" lowerBound="-inf" upperBound="4" marginal="0.25"/>
-       </linearConstraints>
-   </solution>
-</CmplSolutions>
+SOL = """{
+  "format": "CmplSolution",
+  "formatVersion": 2,
+  "model": {"name": "model.cmpl", "type": "MIP", "variables": 2, "constraints": 1},
+  "objective": {"name": "profit", "sense": "max"},
+  "solver": {"name": "HIGHS", "message": "INTEGER OPTIMAL"},
+  "status": "optimal",
+  "display": {"variables": "(all)", "constraints": "(all)"},
+  "solutions": [
+    {
+      "status": "optimal",
+      "solverStatus": "INTEGER OPTIMAL",
+      "objectiveValue": 6.5,
+      "variables": [
+        {"name": "x[1,p]", "symbol": "x", "index": [1, "p"], "type": "I", "activity": 3, "lowerBound": 0, "upperBound": null, "marginal": null},
+        {"name": "y", "symbol": "y", "index": [], "type": "C", "activity": 0.5, "lowerBound": null, "upperBound": 1, "marginal": null}
+      ],
+      "constraints": [
+        {"name": "cap", "symbol": "cap", "index": [], "type": "L", "activity": 3.5, "lowerBound": null, "upperBound": 4, "marginal": 0.25}
+      ]
+    }
+  ]
+}
 """
 
 
@@ -53,20 +52,19 @@ def test_read_messages():
     m = CmplMessages()
     m.readCmplMessages(MSG)
     assert m.cmplStatus == CMPL_FAILED
-    assert len(m.cmplMessageList) == 1
+    assert len(m.cmplMessageList) == 2
     msg = m.cmplMessageList[0]
     assert (msg.type, msg.module, msg.location) == ("error", "compile", "model.cmpl:4.38")
     assert msg.description == "symbol 'y' <is> not \"defined\" & more"
 
 
-def test_write_messages_is_valid_xml(tmp_path):
+def test_write_messages(tmp_path):
     m = CmplMessages()
     m.readCmplMessages(MSG)
-    f = str(tmp_path / "x.cmsg")
+    f = str(tmp_path / "x.json")
     m.writeCmplMessages(f)
-    root = ET.parse(f).getroot()
-    assert root.find("general/generalStatus").text == "error"
-    assert root.find("messages/message").get("description") == "symbol 'y' <is> not \"defined\" & more"
+    with open(f, encoding="utf-8") as doc:
+        assert json.load(doc) == json.loads(MSG)
 
     again = CmplMessages(f)
     again.readCmplMessages()
@@ -74,17 +72,19 @@ def test_write_messages_is_valid_xml(tmp_path):
 
 
 def test_wrong_message_file(tmp_path):
-    f = tmp_path / "x.cmsg"
-    f.write_text('<?xml version="1.0"?>\n<Other/>\n')
-    with pytest.raises(CmplException):
-        CmplMessages(str(f)).readCmplMessages()
+    f = tmp_path / "x.json"
+    for text in ('{"format": "CmplSolution"}', "[]", "", '<?xml version="1.0"?>\n<CmplMessages/>\n'):
+        f.write_text(text)
+        with pytest.raises(CmplException) as e:
+            CmplMessages(str(f)).readCmplMessages()
+    assert "needs a CMPL that writes JSON" in e.value.msg
 
 
 def test_read_solution():
     s = CmplSolutions()
     s.readSolution(SOL)
     assert (s.nrOfVariables, s.nrOfConstraints, s.nrOfSolutions) == (2, 1, 1)
-    assert (s.objectiveName, s.objectiveSense, s.solver, s.solverMessage) == ("profit", "max", "HIGHS", "normal")
+    assert (s.objectiveName, s.objectiveSense, s.solver, s.solverMessage) == ("profit", "max", "HIGHS", "INTEGER OPTIMAL")
     assert s.isIntegerProgram
 
     sol = s.solution
@@ -92,17 +92,19 @@ def test_read_solution():
     x, y = sol.variables
     assert (x.name, x.type, x.activity, x.upperBound) == ("x[1,p]", "I", 3, float("inf"))
     assert isinstance(x.activity, int)
+    assert (x.symbol, x.index, y.symbol, y.index, y.idx) == ("x", (1, "p"), "y", (), 1)
     assert y.lowerBound == float("-inf") and y.marginal != y.marginal     # NaN
     assert sol.constraints[0].marginal == 0.25
 
 
 def test_wrong_solution_file():
-    with pytest.raises(CmplException):
-        CmplSolutions().readSolution('<?xml version="1.0"?>\n<Other/>\n')
+    for text in (MSG, '{"format": "CmplSolution"}', SOL.replace('"type": "I", ', ""), '<?xml version="1.0"?>\n<CmplSolutions/>\n'):
+        with pytest.raises(CmplException):
+            CmplSolutions().readSolution(text)
 
 
 def test_solution_file_in_the_encoding_of_the_system(tmp_path):
-    f = tmp_path / "x.csol"
+    f = tmp_path / "x.json"
     f.write_bytes(SOL.replace("x[1,p]", "x[1,\u00f6]").encode("latin-1"))
     s = CmplSolutions(str(f))
     s.readSolution()

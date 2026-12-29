@@ -408,8 +408,8 @@ class Cmpl(threading.Thread):
             # and parallel runs of the same model don't interfere
             self.__tmpDir = tempfile.mkdtemp(prefix="cmpl_")
             tmpPrefix = os.path.join(self.__tmpDir, os.path.basename(self.__baseName))
-            cmplMsgFile = tmpPrefix + ".cmsg"
-            cmplSolFile = tmpPrefix + ".csol"
+            cmplMsgFile = tmpPrefix + ".messages.json"
+            cmplSolFile = tmpPrefix + ".solution.json"
 
             self.__cmplDataElements()
 
@@ -469,7 +469,7 @@ class Cmpl(threading.Thread):
         if self.__solutions.nrOfSolutions > 0:
 
             if solFileName == None:
-                solFile = self.__baseName + ".csol"
+                solFile = self.__baseName + ".solution.json"
             else:
                 solFile = solFileName
 
@@ -503,7 +503,7 @@ class Cmpl(threading.Thread):
 
     def saveCmplMessageFile(self, msgFileName=None):
         if msgFileName == None or msgFileName == "":
-            fName = self.__baseName + ".cmsg"
+            fName = self.__baseName + ".messages.json"
         else:
             fName = msgFileName
         self.__handleOutput("CMPL: Writing CmplMessages to file: " + fName)

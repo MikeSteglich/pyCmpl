@@ -114,6 +114,11 @@ after some time.
 ## Changes in pyCmpl 4
 
 - CMPL 3 is required.
+- Solution and messages are read as JSON. `saveSolution` and `saveCmplMessageFile` write these files, by default
+  `<model>.solution.json` and `<model>.messages.json`; the former XML files are available with
+  `m.setOption("-solution-xml <file>")` and `m.setOption("-cmsg-xml <file>")`.
+- Elements of a solution also have the properties `symbol` (name without index) and `index` (tuple). Values are exact,
+  before they had 6 significant digits. `solverMessage` also contains the reason if there is no solution.
 - Excel data are read and written by cmpl. xlwings and Microsoft Excel are not needed any more, Linux is supported.
   The model has to use `%xlsdata` instead of `%data` for these data.
 - `setDataFile` has an effect, it was ignored before.

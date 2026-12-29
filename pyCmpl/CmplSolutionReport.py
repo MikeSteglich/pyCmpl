@@ -27,8 +27,8 @@
  #**********************************************************************
 
 import io
+import json
 import re
-from xml.sax.saxutils import escape
 
 from .CmplSolution import *
 from .CmplException import *
@@ -178,8 +178,8 @@ class CmplSolutionReport(object):
         if self.__solutions.nrOfSolutions > 0:
             # the CmplSolution file of CMPL with the name of the problem
             content = self.__solutions.solFileContent
-            content = re.sub(r"<instanceName>[^<]*</instanceName>",
-                             lambda m: "<instanceName>" + escape(problemName) + "</instanceName>", content, count=1)
+            content = re.sub(r'("model"\s*:\s*{\s*"name"\s*:\s*)"(?:[^"\\]|\\.)*"',
+                             lambda m: m.group(1) + json.dumps(problemName, ensure_ascii=False), content, count=1)
             try:
                 with open(solFileName, 'w', encoding="utf-8") as f:
                     f.write(content)

@@ -1,10 +1,10 @@
 """ solving with the CMPL binary (CMPLHOME or bundled), the tests are skipped without it """
 
+import json
 import os
 import random
 import subprocess
 import time
-import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -158,17 +158,20 @@ def test_save_solution_files(modelFile, tmp_path):
     m = lpModel(modelFile)
     m.solve()
 
-    for f in ("a.csol", "b.csol"):
+    for f in ("a.json", "b.json"):
         m.saveSolution(str(tmp_path / f))
-        root = ET.parse(str(tmp_path / f)).getroot()
-        assert root.find("general/instanceName").text.endswith("model.cmpl")
-        assert len(root.findall(".//variable")) == 3
+        doc = json.loads((tmp_path / f).read_text(encoding="utf-8"))
+        assert doc["model"]["name"].endswith("model.cmpl") and os.path.isabs(doc["model"]["name"])
+        assert len(doc["solutions"][0]["variables"]) == 3
 
     m.saveSolutionAscii(str(tmp_path / "s.sol"))
     assert "Objective value" in (tmp_path / "s.sol").read_text()
 
     m.saveSolutionCsv()
     base = os.path.splitext(m.modelName)[0]
+    m.saveSolution()
+    m.saveCmplMessageFile()
+    assert os.path.isfile(base + ".solution.json") and os.path.isfile(base + ".messages.json")
     assert os.path.isfile(base + ".csv")
     assert "Objective value;30" in open(base + ".csv").read()
 
@@ -184,9 +187,9 @@ def test_model_error(modelFile, tmp_path):
     assert msg.location.startswith("bad.cmpl:")
     assert "symbol 'y' is not defined" in msg.description
 
-    m.saveCmplMessageFile(str(tmp_path / "bad.cmsg"))
-    root = ET.parse(str(tmp_path / "bad.cmsg")).getroot()
-    assert "symbol 'y' is not defined" in root.find("messages/message").get("description")
+    m.saveCmplMessageFile(str(tmp_path / "bad.json"))
+    doc = json.loads((tmp_path / "bad.json").read_text(encoding="utf-8"))
+    assert "symbol 'y' is not defined" in doc["messages"][0]["text"]
 
 
 def test_no_files_in_model_directory(modelFile):

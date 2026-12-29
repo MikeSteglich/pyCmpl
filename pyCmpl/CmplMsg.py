@@ -26,24 +26,12 @@
  #
  #**********************************************************************
 
-import html
+import json
 import os
-import re
-from xml.sax.saxutils import escape
 
 from .CmplDefs import *
 from .CmplException import *
-from .CmplTools import readTextFile
-
-# CMPL writes the attributes of messages not always escaped (e.g. location) - the file is read
-# line by line and tolerant, html.unescape keeps invalid entities like a single "&" as they are
-_ATTR = re.compile(r'(\w+)\s*=\s*"([^"]*)"')
-_ELEM = re.compile(r"<(\w+)>([^<]*)</\1>")
-
-
-def _quoteAttr(v):
-    """ attribute value in double quotes, as the reader expects it """
-    return '"' + escape(v, {'"': "&quot;"}) + '"'
+from .CmplTools import readTextFile, readJsonDocument
 
 
 class CmplMsg(object):
@@ -87,13 +75,12 @@ class CmplMsg(object):
 class CmplMessages(object):
     """ messages of a CMPL run (CmplMessages file or string) """
 
-    _STATUS = {"normal": CMPL_OK, "warning": CMPL_WARNINGS, "error": CMPL_FAILED}
+    _STATUS = {"ok": CMPL_OK, "warning": CMPL_WARNINGS, "error": CMPL_FAILED}
+    _TEXT = {"ok": "cmpl finished normal", "warning": "cmpl finished with warnings", "error": "cmpl finished with errors"}
 
     def __init__(self, msgFile=None):
         self.__cmplStatus = ""
-        self.__instance = ""
-        self.__cmplVersion = ""
-        self.__cmplMessage = ""
+        self.__document = {"format": "CmplMessages", "formatVersion": 2, "status": "", "messages": []}
         self.__msgFile = msgFile
         self.__cmplMessageList = []
 
@@ -107,7 +94,7 @@ class CmplMessages(object):
 
     @property
     def cmplMessage(self):
-        return self.__cmplMessage
+        return self._TEXT.get(self.__cmplStatus, "")
 
     def readCmplMessages(self, msgStr=None):
         if msgStr is None and self.__msgFile is None:
@@ -123,65 +110,23 @@ class CmplMessages(object):
             except IOError:
                 raise CmplException("IO error for " + source)
 
-        lines = msgStr.splitlines()
-        if len(lines) < 2 or "<?xml version" not in lines[0]:
-            raise CmplException(source + " - is not a XML file!")
-        if "<CmplMessages" not in lines[1]:
-            raise CmplException("Cant't read " + source + " - wrong file type!")
-
+        self.__document = readJsonDocument(msgStr, "CmplMessages", source)
+        self.__cmplStatus = self.__document.get("status", "")
         self.__cmplMessageList = []
-        inGeneral = inMessages = False
-
-        for line in lines[2:]:
-            if "<general>" in line:
-                inGeneral = True
-            elif "</general>" in line:
-                inGeneral = False
-            elif "<messages" in line:
-                inMessages = True
-            elif "</messages" in line:
-                inMessages = False
-
-            elif inGeneral:
-                m = _ELEM.search(line)
-                if m:
-                    tag, val = m.group(1), html.unescape(m.group(2))
-                    if tag == "generalStatus":
-                        self.__cmplStatus = val
-                    elif tag == "instanceName":
-                        self.__instance = os.path.basename(val)
-                    elif tag == "message":
-                        self.__cmplMessage = val
-                    elif tag == "cmplVersion":
-                        self.__cmplVersion = val
-
-            elif inMessages and "<message" in line:
-                attrs = dict((k, html.unescape(v)) for k, v in _ATTR.findall(line))
+        for m in self.__document.get("messages") or []:
+            # further places of a message are messages of their own
+            for part in [m] + (m.get("related") or []):
                 x = CmplMsg()
-                x.setType(attrs.get("type", ""))
-                x.setModule(attrs.get("module", ""))
-                x.setLocation(os.path.basename(attrs.get("location", "")))
-                x.setDescription(attrs.get("description", ""))
+                x.setType(m.get("type", ""))
+                x.setModule(m.get("module", ""))
+                x.setLocation(os.path.basename(part.get("locationText") or ""))
+                x.setDescription(part.get("text", ""))
                 self.__cmplMessageList.append(x)
 
     def writeCmplMessages(self, fileName):
-        lines = ['<?xml version="1.0" encoding="UTF-8"?>',
-                 '<CmplMessages version="1.1">',
-                 "\t<general>",
-                 "\t\t<instanceName>" + escape(self.__instance) + "</instanceName>",
-                 "\t\t<generalStatus>" + escape(self.__cmplStatus) + "</generalStatus>",
-                 "\t\t<message>" + escape(self.__cmplMessage) + "</message>",
-                 "\t\t<cmplVersion>" + escape(self.__cmplVersion) + "</cmplVersion>",
-                 "\t</general>"]
-        if self.__cmplMessageList:
-            lines.append('\t<messages numberOfMessages="%d">' % len(self.__cmplMessageList))
-            for m in self.__cmplMessageList:
-                lines.append("\t\t<message type=%s module=%s location=%s description=%s/>"
-                             % tuple(_quoteAttr(v) for v in (m.type, m.module, m.location, m.description)))
-            lines.append("\t</messages>")
-        lines.append("</CmplMessages>")
         try:
             with open(fileName, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + "\n")
+                json.dump(self.__document, f, ensure_ascii=False, indent=2)
+                f.write("\n")
         except IOError:
             raise CmplException("IO error for CmplMessage file " + fileName)

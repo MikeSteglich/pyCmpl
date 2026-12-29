@@ -26,7 +26,6 @@
  #
  #**********************************************************************
 
-import html
 
 from io import StringIO
 
@@ -45,7 +44,7 @@ class CmplException(Exception):
 
         if msgList!=None:
             for m in msgList:
-                self.__msgStr.write("\n" + m.type + " in module <" + m.module + "> at location <" + m.location + "> " + html.unescape(m.description))
+                self.__msgStr.write("\n" + m.type + " in module <" + m.module + "> at location <" + m.location + "> " + m.description)
 
     def __str__(self):
         return self.msg

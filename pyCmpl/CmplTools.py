@@ -27,11 +27,14 @@
  #**********************************************************************
 
 import re
+import json
 import math
 import os
 import signal
 import subprocess
 import time
+
+from .CmplException import CmplException
 
 
 class CmplTools(object):
@@ -73,6 +76,19 @@ def readTextFile(fileName):
     except UnicodeDecodeError:
         with open(fileName, "r", errors="replace") as f:
             return f.read()
+
+
+def readJsonDocument(text, fileFormat, source):
+    """ CmplSolution or CmplMessages document of CMPL (JSON) """
+    if text.lstrip("\ufeff \t\r\n").startswith("<?xml"):
+        raise CmplException(source + " - is a XML file, but this version of pyCmpl needs a CMPL that writes JSON files")
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise CmplException(source + " - is not a JSON file: " + str(e))
+    if not isinstance(doc, dict) or doc.get("format") != fileFormat:
+        raise CmplException("Can't read " + source + " - wrong file type!")
+    return doc
 
 
 def stopProcessTree(process, timeout=2):

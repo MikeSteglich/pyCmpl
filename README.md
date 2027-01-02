@@ -212,4 +212,5 @@ Releases are git tags (`vX.Y.Z`); projects should depend on a tag, not on `main`
 
 ## License
 
-LGPL-3.0-or-later, see `LICENSE`.
+LGPL-3.0-or-later, see `LICENSE`. The GNU General Public License, which the LGPL refers to, is in `LICENSE-GPL`.
+The wheels also contain CMPL under the GPL-3.0 (`LICENSE-CMPL`).
